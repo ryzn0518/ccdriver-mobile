@@ -8,7 +8,7 @@
 
 离开电脑后，仍然可以知道哪个任务在工作、哪个任务需要你。CCDriver Mobile 是原生手机客户端，通过 NetBird 连接你自己的电脑，接着使用已有的 Herdr 会话。
 
-[了解功能与日常使用](docs/introduction.md) · [为什么这样设计](#为什么这样设计) · [安装：Mac + NetBird + iPhone](docs/install.md) · [连接故障排查](docs/install.md#故障排查)
+[了解功能与日常使用](docs/introduction.md) · [为什么这样设计](#为什么这样设计) · [Tailscale 与 NetBird 对比](#tailscale-和-netbird-有什么区别) · [安装：Mac + NetBird + iPhone](docs/install.md) · [连接故障排查](docs/install.md#故障排查)
 
 ## 可以做什么
 
@@ -42,23 +42,38 @@ flowchart LR
 | CCDriver 电脑端服务 | 把手机的读取、输入和点选操作交给 Herdr Core    |
 | 手机 App            | 展示会话、保存草稿，提供适合触屏的操作         |
 
-### 为什么选择 NetBird
+### Tailscale 和 NetBird 有什么区别
 
-NetBird 提供设备间的私有地址、加密隧道和访问策略，管理服务可以使用托管部署，也可以自建。项目复用这套组网能力，把开发重点放在手机上的会话展示和操作上。相关机制见 [NetBird 工作原理](https://docs.netbird.io/about-netbird/how-netbird-works)。
+两者都能把手机、电脑和服务器放进一个可互访的私有网络，都使用 WireGuard 加密，并尽量建立设备间直连；无法直连时使用加密中继。**主要区别在管理端的部署与开源范围，以及访问策略的管理方式。**
 
-已经使用 NetBird 的读者，可以直接复用自己的设备网络和访问策略；首次使用的读者则建立自己的 NetBird 网络。App 不需要接入项目维护者的网络，也不依赖某个组织的域名、账号或登录入口。
+这里的“管理端”指负责设备登录、设备清单和权限分配的后台，不是运行 Agent 的电脑端服务。
 
-### 为什么没有再引入 Tailscale
+| 比较项                      | Tailscale                                                                 | NetBird                                                        |
+| --------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| 管理端部署                  | 官方产品使用托管协调服务；自行部署通常使用独立社区项目 Headscale          | 提供 NetBird Cloud，也有官方自建方案，包括管理服务和后台       |
+| 开源范围                    | 核心客户端和 DERP 中继代码开源；官方托管协调服务是专有服务                | 提供开源组网核心及官方自建组件；具体高级功能按版本与许可区分   |
+| 访问策略怎么配置            | 在 tailnet 策略中，用用户、组、设备标签和 grants / ACL 定义访问规则       | 在管理后台中，按来源组、目标组、协议和端口建立访问策略         |
+| 手机能否直接访问电脑服务    | 可以，策略允许且服务正常监听时，可访问设备的私网 IP 和端口                | 同样可以，策略允许且服务正常监听时，可访问设备的私网 IP 和端口 |
+| 是否必须另建公网 HTTPS 入口 | 访问私网服务不要求使用 Serve、Funnel 或公网入口；这些是额外的服务发布能力 | 本项目直接访问 NetBird 内的服务地址，也不要求另建公网入口      |
+| 是否必须扫码配对            | 不必须，扫码属于具体 App 的交互设计                                       | 同样不必须，当前 CCDriver 手动填写地址和令牌                   |
 
-[Tailscale 同样能提供设备间的私网访问](https://tailscale.com/docs/how-to/quickstart)。选择 NetBird 是确定当前安装方案的取舍，不是因为 Tailscale 无法完成通信。
+开源与自建范围参见 [Tailscale 官方开源说明](https://tailscale.com/opensource)、[NetBird 官方自建指南](https://docs.netbird.io/selfhosted/selfhosted-quickstart)及[自建许可说明](https://docs.netbird.io/selfhosted/enterprise)。权限配置参见 [Tailscale grants](https://tailscale.com/docs/features/access-control/grants)和 [NetBird 组与访问策略](https://docs.netbird.io/manage/access-control/manage-network-access)。直连与中继机制见 [Tailscale DERP](https://tailscale.com/docs/reference/derp-servers)和 [NetBird 工作原理](https://docs.netbird.io/about-netbird/how-netbird-works)。
 
-对于已经使用 NetBird 的部署，再加入 Tailscale 会多出一套客户端、设备登录和访问策略。CCDriver 当前统一使用 NetBird，安装与验证也以这条路径为准。
+因此，不能把两者的差别理解成“Tailscale 要 HTTPS 和扫码，NetBird 只要连上就能用”。两者都需要设备入网、访问策略允许、目标服务在线；App 还需要知道服务器地址并完成自己的身份验证。能在组网工具里看到设备，也不等于 CCDriver 已经自动发现了那台设备上的服务。
+
+### 本项目为什么采用 NetBird
+
+NetBird 的官方自建方案让部署者可以自行管理设备登录和访问后台；按组、协议、端口配置权限的方式，也直接对应“手机访问主机 TCP 8787”这类需求。希望交给服务商维护管理端时，也可以选择 NetBird Cloud。
+
+已经使用 NetBird 的读者可以复用现有网络，减少同时维护另一套客户端、设备登录和访问策略的工作。首次使用的读者则建立自己的 NetBird 网络；App 不需要接入项目维护者的网络，也不绑定某个组织的域名、账号或登录入口。
+
+这是当前产品的部署取舍，不代表 NetBird 在所有网络中都更快，或对所有人都更简单。两者的实际连接体验都受直连是否成功、中继路径和网络质量影响；选择自建时，也都要承担相应的服务维护工作。CCDriver 目前的安装和验证范围以 NetBird 为准。
 
 ### 为什么使用私网 HTTP 地址
 
 当前服务监听电脑的 NetBird IPv4，手机通过该地址和访问令牌连接。HTTP 本身未启用 TLS，设备之间的链路加密由 NetBird 隧道提供；此部署的使用范围是受控的 NetBird 网络。
 
-因此，这条安装路径无需先准备公网域名、HTTPS 证书或公网入口。NetBird 无法直连时可能使用它自己的中继，通信仍在加密隧道中；这和另外部署一个 CCDriver 公网入口是两件事。详见 [NetBird 的连接与中继说明](https://docs.netbird.io/about-netbird/how-netbird-works)。
+因此，CCDriver 服务无需另建公网域名、HTTPS 证书或公网入口。这里说的是手机访问 CCDriver 的接口；若自行部署 NetBird 管理端，其域名和证书仍按 NetBird 的部署要求准备。NetBird 无法直连时可能使用它自己的中继，通信仍在加密隧道中；这和另外部署一个 CCDriver 公网入口是两件事。详见 [NetBird 的连接与中继说明](https://docs.netbird.io/about-netbird/how-netbird-works)。
 
 ### 为什么还需要电脑端服务
 

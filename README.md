@@ -8,7 +8,7 @@
 
 离开电脑后，仍然可以知道哪个任务在工作、哪个任务需要你。CCDriver Mobile 是原生手机客户端，通过 NetBird 连接你自己的电脑，接着使用已有的 Herdr 会话。
 
-[了解功能与日常使用](docs/introduction.md) · [为什么选择 NetBird](docs/introduction.md#为什么这样设计) · [安装：Mac + NetBird + iPhone](docs/install.md) · [连接故障排查](docs/install.md#故障排查)
+[了解功能与日常使用](docs/introduction.md) · [为什么这样设计](#为什么这样设计) · [安装：Mac + NetBird + iPhone](docs/install.md) · [连接故障排查](docs/install.md#故障排查)
 
 ## 可以做什么
 
@@ -31,13 +31,56 @@ flowchart LR
 
 电脑端服务和本仓库一起提供，负责把手机的操作交给已有的 Herdr。Agent 继续在电脑或远程机器上运行。手机只需保存一次服务器地址与访问令牌，日常使用时保持 NetBird 连接。
 
-## 为什么选择 NetBird
+## 为什么这样设计
 
-NetBird 负责设备组网、加密通信和访问策略；Herdr 继续管理 Agent，会话展示和触屏操作由 CCDriver 提供。对于已有 NetBird 的部署，这样可以复用现有网络，不必再安装和维护另一套组网工具。
+目标是让手机接着操作已有的 Herdr 会话，同时把组网、会话管理和触屏交互的职责分开：
 
-Tailscale 同样能实现私网互访；项目当前选择 NetBird 作为统一的安装与验证方案。这里的网络由使用者自己管理，CCDriver 不绑定任何组织域名、登录入口或设备分组。当前通过 NetBird 内的 HTTP 地址和访问令牌连接，无需另建公网 HTTPS 入口。
+| 部分                | 负责什么                                       |
+| ------------------- | ---------------------------------------------- |
+| NetBird             | 设备入网、加密通信，以及哪些设备能访问哪些端口 |
+| Herdr               | 运行 Agent，管理本机与已接入的远程会话         |
+| CCDriver 电脑端服务 | 把手机的读取、输入和点选操作交给 Herdr Core    |
+| 手机 App            | 展示会话、保存草稿，提供适合触屏的操作         |
 
-关于电脑端服务、HTTP、地址与令牌，以及扫码配对分别解决什么问题，见[设计取舍说明](docs/introduction.md#为什么这样设计)。
+### 为什么选择 NetBird
+
+NetBird 提供设备间的私有地址、加密隧道和访问策略，管理服务可以使用托管部署，也可以自建。项目复用这套组网能力，把开发重点放在手机上的会话展示和操作上。相关机制见 [NetBird 工作原理](https://docs.netbird.io/about-netbird/how-netbird-works)。
+
+已经使用 NetBird 的读者，可以直接复用自己的设备网络和访问策略；首次使用的读者则建立自己的 NetBird 网络。App 不需要接入项目维护者的网络，也不依赖某个组织的域名、账号或登录入口。
+
+### 为什么没有再引入 Tailscale
+
+[Tailscale 同样能提供设备间的私网访问](https://tailscale.com/docs/how-to/quickstart)。选择 NetBird 是确定当前安装方案的取舍，不是因为 Tailscale 无法完成通信。
+
+对于已经使用 NetBird 的部署，再加入 Tailscale 会多出一套客户端、设备登录和访问策略。CCDriver 当前统一使用 NetBird，安装与验证也以这条路径为准。
+
+### 为什么使用私网 HTTP 地址
+
+当前服务监听电脑的 NetBird IPv4，手机通过该地址和访问令牌连接。HTTP 本身未启用 TLS，设备之间的链路加密由 NetBird 隧道提供；此部署的使用范围是受控的 NetBird 网络。
+
+因此，这条安装路径无需先准备公网域名、HTTPS 证书或公网入口。NetBird 无法直连时可能使用它自己的中继，通信仍在加密隧道中；这和另外部署一个 CCDriver 公网入口是两件事。详见 [NetBird 的连接与中继说明](https://docs.netbird.io/about-netbird/how-netbird-works)。
+
+### 为什么还需要电脑端服务
+
+NetBird 解决设备能否互访的问题。Herdr Core 的本机 socket 则需要一个手机可调用的接口，所以电脑端仍运行一个轻量服务，转发读取和操作请求。
+
+它沿用已有的 Herdr 会话，不另建一套 Agent 运行环境。已通过 `hc machine` 接入的远程会话，也继续由 Herdr 管理；手机不必逐台填写这些远程机器的连接凭据。
+
+### 为什么连上网络后，还要填写地址和令牌
+
+这三项信息回答不同的问题：
+
+| 信息                   | 解决的问题                           |
+| ---------------------- | ------------------------------------ |
+| NetBird 设备与访问策略 | 这台手机是否能访问目标电脑的服务端口 |
+| 服务器地址             | 手机要连接哪台电脑、哪个端口         |
+| CCDriver 访问令牌      | 这次请求是否允许操作该电脑端服务     |
+
+NetBird 已连接不会自动替 App 选择服务器，也不会替代服务的访问令牌。当前使用手动录入；扫码只是另一种传入地址和凭据的交互方式，与选择 NetBird 还是 Tailscale 没有必然关系，当前 App 尚未实现扫码配对。
+
+### 哪些只是部署配置
+
+NetBird 管理后台地址、组织登录方式、设备域名、设备名称和分组，都由部署者自己的 NetBird 环境决定，不是 CCDriver 的固定配置。文档中的 IP 和组名均为通用示例，使用时替换为自己的值；不同组织可以按同一份指南部署。
 
 ## 从这里开始
 

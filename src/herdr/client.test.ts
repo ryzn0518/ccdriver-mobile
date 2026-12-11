@@ -116,9 +116,23 @@ function fixture() {
     gateway: "gateway-1",
     supportsInput: true,
     refuse: false,
+    dialog: {
+      id: "dialog-a",
+      family: "permission",
+      question: "Proceed?",
+      subject: "echo test",
+      options: [
+        { id: "0", label: "Yes" },
+        { id: "1", label: "No" },
+      ],
+    } as import("./contracts.ts").HerdrDialog | null,
   };
   const fetcher: HerdrFetch = async (url, init) => {
-    if (["/prompt", "/input", "/keys"].some((path) => url.endsWith(path))) {
+    if (
+      ["/prompt", "/input", "/keys", "/answer"].some((path) =>
+        url.endsWith(path),
+      )
+    ) {
       state.submissions++;
       if (state.loseReply) throw new Error("Lost reply");
       if (state.refuse)
@@ -142,12 +156,12 @@ function fixture() {
       url,
       json: async () =>
         url.includes("/output?")
-          ? { text: "输出" }
+          ? { text: "输出", ...(state.dialog ? { dialog: state.dialog } : {}) }
           : {
               protocol: "t3-herdr-v1",
               gateway_id: state.gateway,
               ...(state.supportsInput
-                ? { capabilities: ["terminal-input-v1"] }
+                ? { capabilities: ["terminal-input-v1", "touch-dialog-v1"] }
                 : {}),
               agents: [agent],
             },
@@ -263,4 +277,39 @@ it("does not send terminal input if the pending marker cannot be saved", async (
     false,
   );
   expect(test.state.submissions).toBe(0);
+});
+
+it("answers only the currently displayed dialog and clears it when switching sessions", async () => {
+  const test = fixture();
+  const controller = new HerdrController(test.ports);
+  await controller.connect(
+    "http://100.90.214.15:8787",
+    "device-token",
+    new AbortController().signal,
+  );
+  await controller.sync(new AbortController().signal);
+  expect(
+    await controller.answer("old-dialog", "0", new AbortController().signal),
+  ).toBe(false);
+  expect(
+    await controller.answer(
+      "dialog-a",
+      "missing",
+      new AbortController().signal,
+    ),
+  ).toBe(false);
+  expect(test.state.submissions).toBe(0);
+  expect(
+    await controller.answer("dialog-a", "1", new AbortController().signal),
+  ).toBe(true);
+  expect(
+    await controller.answer("dialog-a", "1", new AbortController().signal),
+  ).toBe(false);
+  await controller.sync(new AbortController().signal);
+  controller.select(null);
+  expect(controller.getSnapshot().dialog).toBeNull();
+  expect(
+    await controller.answer("dialog-a", "1", new AbortController().signal),
+  ).toBe(false);
+  expect(test.state.submissions).toBe(1);
 });

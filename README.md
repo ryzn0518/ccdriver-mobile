@@ -31,10 +31,10 @@ pnpm ios:generate
 pnpm gateway --bind <本机 NetBird IP> --token-file <现有令牌文件>
 ```
 
-第一版显示终端当前屏幕，并非完整聊天历史。普通消息在 Agent 等待输入或完成时发送。授权选择时，使用“终端输入”中的 ↑ / ↓ 移动、回车确认、Esc 取消，也支持 Tab、空格、数字、y / n。文字输入会按回车提交；Shell 也可以直接输入。按钮只发送你手动选择的按键。发送结果不确定时保留待确认标记，不自动重发。后台暂停同步。
+第一版显示终端当前屏幕，并非完整聊天历史。普通消息在 Agent 等待输入或完成时发送。已识别的 Codex 授权、Codex 单选题，以及 Claude 授权、单选题和目录信任提示会显示可直接点击的选项。点选会按对应提示的实际按键规则提交，发送前重新读取终端核对提示；同一提示不会重复确认。可展开“键盘与文字输入”处理补充文字。暂未识别的菜单（包括 Claude 计划确认、多选和多步骤表单）继续使用终端按键：↑ / ↓ 移动、回车确认、Esc 取消，也支持 Tab、空格、数字、y / n。文字输入会按回车提交；Shell 也可以直接输入。按钮只发送你手动选择的按键。发送结果不确定时保留待确认标记，不自动重发。后台暂停同步。
 
 ## 来源
 
 - 通信客户端、控制器与本机服务从原 `t3code` 工作区的 Herdr 功能拆出，保留 MIT 许可：`licenses/t3code-MIT.txt`。
-- ANSI 解析器直接复用 [AltanS/collie](https://github.com/AltanS/collie) 的 `d7d7ca2`，状态和 Agent 名称映射也取自其 Herdr 适配层。保留 MIT 许可：`licenses/collie-MIT.txt`。
+- 授权和单选解析、相应捕获样本以及 ANSI 解析器直接复用 [AltanS/collie](https://github.com/AltanS/collie) 的 `d7d7ca2`，状态和 Agent 名称映射也取自其 Herdr 适配层。保留 MIT 许可：`licenses/collie-MIT.txt`。`src/vendor/collie` 只提取所需的纯函数和类型；Claude 计划分类暂未接入，溢出行规则固定为该版本的 Claude 配置，React 页面改为原生选项卡。
 - 移动端状态分组、终端占据主体、底部固定输入和跟随最新输出的交互参考 [tuan3w/herdr-mobile](https://github.com/tuan3w/herdr-mobile)。没有复制其 GPL Dart 代码。

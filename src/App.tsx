@@ -44,6 +44,7 @@ import {
   machinesOf,
   titleOf,
 } from "./herdr/presentation.ts";
+import { AnswerDock } from "./ui/AnswerDock.tsx";
 import { TerminalControls } from "./ui/TerminalControls.tsx";
 import { TerminalOutput } from "./ui/TerminalOutput.tsx";
 import { statusLabels } from "./ui/theme.ts";
@@ -333,6 +334,34 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
         state.phase === "ready" &&
         !state.pending &&
         !state.busy);
+  const [keyboardDialog, setKeyboardDialog] = useState<string | null>(null);
+  const [answered, setAnswered] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
+  const touchDialog =
+    state.dialog && state.snapshot?.capabilities?.includes("touch-dialog-v1")
+      ? state.dialog
+      : null;
+  const showDialogKeyboard = Boolean(
+    touchDialog && keyboardDialog === touchDialog.id,
+  );
+  const chooseAnswer = async (optionID: string) => {
+    const dialog = touchDialog;
+    if (!dialog || answered?.id === dialog.id) return;
+    Keyboard.dismiss();
+    const sent = await controller.answer(
+      dialog.id,
+      optionID,
+      new AbortController().signal,
+    );
+    if (sent)
+      setAnswered({
+        id: dialog.id,
+        label: dialog.options.find((o) => o.id === optionID)?.label ?? "",
+      });
+    refresh();
+  };
   const pressKey = (key: HerdrKey) => {
     Keyboard.dismiss();
     void controller.keys([key], new AbortController().signal).then(refresh);
@@ -618,86 +647,109 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
                   />
                 </View>
               ) : null}
-              <View style={[styles.tools, keyboardOpen && { display: "none" }]}>
-                {selected.agent &&
-                !["blocked", "unknown"].includes(selected.agent_status) ? (
-                  <Button
-                    label="消息"
-                    primary={!useTerminalInput}
-                    disabled={state.busy}
-                    onPress={() => setManualTerminal(null)}
-                  />
-                ) : null}
-                <Button
-                  label="终端输入"
-                  primary={useTerminalInput}
-                  disabled={state.busy}
-                  onPress={() => setManualTerminal(selectedID ?? null)}
-                />
-              </View>
-              {useTerminalInput ? (
-                <>
-                  <Text style={styles.hint}>
-                    {state.busy
-                      ? "正在等待终端响应…"
-                      : "↑ ↓ 选择，回车确认当前选项；Esc 取消。下方文字输入会按回车提交。"}
-                  </Text>
-                  {supportsInput ? (
-                    <TerminalControls
-                      disabled={!controlsReady}
-                      onKey={pressKey}
-                    />
-                  ) : (
-                    <Text style={styles.hint}>
-                      电脑端网关还未启用终端控制，请更新网关后刷新。
-                    </Text>
-                  )}
-                </>
-              ) : selected.agent_status === "working" ? (
-                <Text style={styles.hint}>
-                  Working · 可先写草稿，或切到“终端输入”直接操作。
-                </Text>
-              ) : null}
-              <View style={styles.composerRow}>
-                <TextInput
-                  keyboardAppearance={scheme}
-                  selectionColor={colors.accent}
-                  accessibilityLabel={
-                    useTerminalInput ? "终端输入并回车" : "给 Agent 的消息"
-                  }
-                  multiline
-                  editable={prefs.ready && !state.busy}
-                  value={draft}
-                  maxLength={8_000}
-                  onChangeText={(value) => {
-                    if (preferenceKey)
-                      preferences.setDraft(preferenceKey, value);
+              {touchDialog ? (
+                <AnswerDock
+                  dialog={touchDialog}
+                  disabled={!controlsReady || answered?.id === touchDialog.id}
+                  busy={state.busy}
+                  sent={answered?.id === touchDialog.id ? answered.label : null}
+                  onChoose={(option) => void chooseAnswer(option)}
+                  showKeyboard={showDialogKeyboard}
+                  onKeyboard={() => {
+                    Keyboard.dismiss();
+                    setKeyboardDialog(
+                      showDialogKeyboard ? null : touchDialog.id,
+                    );
                   }}
-                  placeholder={
-                    useTerminalInput
-                      ? "输入文字并按回车…"
-                      : "给这个 Agent 发消息…"
-                  }
-                  placeholderTextColor={colors.muted}
-                  style={[
-                    styles.input,
-                    styles.draft,
-                    keyboardOpen && { maxHeight: 88 },
-                  ]}
                 />
-                <Button
-                  label={
-                    state.busy
-                      ? "处理中"
-                      : useTerminalInput
-                        ? "输入 ↵"
-                        : "发送 ↑"
-                  }
-                  primary
-                  disabled={!readyToSend || !draft.trim()}
-                  onPress={() => void send()}
-                />
-              </View>
+              ) : null}
+              {!touchDialog || showDialogKeyboard ? (
+                <>
+                  <View
+                    style={[styles.tools, keyboardOpen && { display: "none" }]}
+                  >
+                    {selected.agent &&
+                    !["blocked", "unknown"].includes(selected.agent_status) ? (
+                      <Button
+                        label="消息"
+                        primary={!useTerminalInput}
+                        disabled={state.busy}
+                        onPress={() => setManualTerminal(null)}
+                      />
+                    ) : null}
+                    <Button
+                      label="终端输入"
+                      primary={useTerminalInput}
+                      disabled={state.busy}
+                      onPress={() => setManualTerminal(selectedID ?? null)}
+                    />
+                  </View>
+                  {useTerminalInput ? (
+                    <>
+                      <Text style={styles.hint}>
+                        {state.busy
+                          ? "正在等待终端响应…"
+                          : "↑ ↓ 选择，回车确认当前选项；Esc 取消。下方文字输入会按回车提交。"}
+                      </Text>
+                      {supportsInput ? (
+                        <TerminalControls
+                          disabled={!controlsReady}
+                          onKey={pressKey}
+                          compact={keyboardOpen}
+                        />
+                      ) : (
+                        <Text style={styles.hint}>
+                          电脑端网关还未启用终端控制，请更新网关后刷新。
+                        </Text>
+                      )}
+                    </>
+                  ) : selected.agent_status === "working" ? (
+                    <Text style={styles.hint}>
+                      Working · 可先写草稿，或切到“终端输入”直接操作。
+                    </Text>
+                  ) : null}
+                  <View style={styles.composerRow}>
+                    <TextInput
+                      keyboardAppearance={scheme}
+                      selectionColor={colors.accent}
+                      accessibilityLabel={
+                        useTerminalInput ? "终端输入并回车" : "给 Agent 的消息"
+                      }
+                      multiline
+                      editable={prefs.ready && !state.busy}
+                      value={draft}
+                      maxLength={8_000}
+                      onChangeText={(value) => {
+                        if (preferenceKey)
+                          preferences.setDraft(preferenceKey, value);
+                      }}
+                      placeholder={
+                        useTerminalInput
+                          ? "输入文字并按回车…"
+                          : "给这个 Agent 发消息…"
+                      }
+                      placeholderTextColor={colors.muted}
+                      style={[
+                        styles.input,
+                        styles.draft,
+                        keyboardOpen && { maxHeight: 88 },
+                      ]}
+                    />
+                    <Button
+                      label={
+                        state.busy
+                          ? "处理中"
+                          : useTerminalInput
+                            ? "输入 ↵"
+                            : "发送 ↑"
+                      }
+                      primary
+                      disabled={!readyToSend || !draft.trim()}
+                      onPress={() => void send()}
+                    />
+                  </View>
+                </>
+              ) : null}
             </View>
           </>
         ) : (

@@ -4,6 +4,7 @@ import {
   type HerdrAgent,
   type HerdrSnapshot,
   type HerdrKey,
+  type HerdrDialog,
 } from "./contracts.ts";
 import { HerdrClient, HerdrRequestError, type HerdrFetch } from "./client.ts";
 
@@ -18,6 +19,7 @@ interface State {
   snapshot: HerdrSnapshot | null;
   selected: HerdrAgent | null;
   output: string;
+  dialog: HerdrDialog | null;
   inputReady: boolean;
   pending: boolean;
   busy: boolean;
@@ -33,6 +35,7 @@ const initialState: State = {
   snapshot: null,
   selected: null,
   output: "",
+  dialog: null,
   inputReady: false,
   pending: false,
   busy: false,
@@ -121,6 +124,7 @@ export class HerdrController {
           pending,
           selected: snapshot.agents[0] ?? null,
           output: "",
+          dialog: null,
           phase: "ready",
         });
     } catch (error) {
@@ -135,6 +139,7 @@ export class HerdrController {
     this.update({
       selected: agent,
       output: "",
+      dialog: null,
       inputReady: false,
       error: null,
     });
@@ -163,11 +168,16 @@ export class HerdrController {
         selected,
         error: null,
         phase: "ready",
-        ...(!selected ? { output: "", inputReady: false } : {}),
+        ...(!selected ? { output: "", dialog: null, inputReady: false } : {}),
       });
       if (selected) {
         const output = await client.output(selected, signal);
-        if (current()) this.update({ output: output.text, inputReady: true });
+        if (current())
+          this.update({
+            output: output.text,
+            dialog: output.dialog ?? null,
+            inputReady: true,
+          });
       }
     } catch (error) {
       if (current()) {
@@ -187,10 +197,19 @@ export class HerdrController {
   async keys(keys: readonly HerdrKey[], signal: AbortSignal) {
     return this.perform({ kind: "keys", keys }, signal);
   }
+  async answer(dialogID: string, optionID: string, signal: AbortSignal) {
+    if (
+      this.state.dialog?.id !== dialogID ||
+      !this.state.dialog.options.some((o) => o.id === optionID)
+    )
+      return false;
+    return this.perform({ kind: "answer", dialogID, optionID }, signal);
+  }
   private async perform(
     action:
       | { kind: "prompt" | "input"; text: string }
-      | { kind: "keys"; keys: readonly HerdrKey[] },
+      | { kind: "keys"; keys: readonly HerdrKey[] }
+      | { kind: "answer"; dialogID: string; optionID: string },
     signal: AbortSignal,
   ) {
     const { connection, snapshot, selected, pending, busy, phase } = this.state;
@@ -201,13 +220,15 @@ export class HerdrController {
       pending ||
       busy ||
       phase !== "ready" ||
-      (action.kind !== "keys" && !action.text.trim()) ||
+      ("text" in action && !action.text.trim()) ||
       (action.kind !== "prompt" && !this.state.inputReady)
     )
       return false;
     if (
       action.kind !== "prompt" &&
-      !snapshot.capabilities?.includes("terminal-input-v1")
+      !snapshot.capabilities?.includes(
+        action.kind === "answer" ? "touch-dialog-v1" : "terminal-input-v1",
+      )
     ) {
       this.update({ error: "电脑端网关还不支持终端输入，请更新网关后刷新。" });
       return false;
@@ -227,14 +248,23 @@ export class HerdrController {
         terminal_id: selected.terminal_id,
       };
       const receipt =
-        action.kind === "keys"
-          ? await client.keys({ ...target, keys: action.keys }, signal)
-          : action.kind === "input"
-            ? await client.input({ ...target, text: action.text }, signal)
-            : await client.prompt(
-                { ...target, text: action.text.trim() },
-                signal,
-              );
+        action.kind === "answer"
+          ? await client.answer(
+              {
+                ...target,
+                dialog_id: action.dialogID,
+                option_id: action.optionID,
+              },
+              signal,
+            )
+          : action.kind === "keys"
+            ? await client.keys({ ...target, keys: action.keys }, signal)
+            : action.kind === "input"
+              ? await client.input({ ...target, text: action.text }, signal)
+              : await client.prompt(
+                  { ...target, text: action.text.trim() },
+                  signal,
+                );
       if (!receipt.submitted) throw new Error("发送结果尚未确认，请核对输出。");
       await this.ports.data.remove(pendingKey(connection.origin));
       if (generation !== this.generation) return false;

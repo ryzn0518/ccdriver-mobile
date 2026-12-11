@@ -7,7 +7,10 @@ import {
   HerdrAgent,
   HerdrPrompt,
   HerdrKeys,
+  HerdrAnswer,
 } from "../../src/herdr/contracts.ts";
+
+import { readDialog } from "../../src/herdr/dialog.ts";
 
 const CoreTerminal = Schema.Struct({
   address: Schema.String,
@@ -17,6 +20,8 @@ const CoreTerminal = Schema.Struct({
     Schema.NullOr(Schema.Struct({ pid: Schema.Number })),
   ),
   state: Schema.String,
+  turn: Schema.optionalKey(Schema.Number),
+  status_ms: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   status: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -47,6 +52,7 @@ const decodeRead = Schema.decodeUnknownSync(
 );
 const decodePrompt = Schema.decodeUnknownSync(HerdrPrompt);
 const decodeKeys = Schema.decodeUnknownSync(HerdrKeys);
+const decodeAnswer = Schema.decodeUnknownSync(HerdrAnswer);
 const decodeSubmitted = Schema.decodeUnknownSync(
   Schema.Struct({ turn: Schema.Number }),
 );
@@ -213,6 +219,7 @@ export function createHerdrGateway(options: {
     string,
     { payload: string; result: Promise<{ submitted: boolean }> }
   >();
+  const consumedDialogs = new Set<string>();
   const snapshot = async () => {
     const result = decodeAgents(
       await callHerdr(options.socketPath, "terminal.list", {}),
@@ -229,15 +236,51 @@ export function createHerdrGateway(options: {
     };
   };
   const findAgent = async (pane: string, terminal: string) => {
-    const agent = projectTerminal(
-      decodeTerminal(
-        await callHerdr(options.socketPath, "terminal.get", { terminal: pane }),
-      ),
+    const core = decodeTerminal(
+      await callHerdr(options.socketPath, "terminal.get", { terminal: pane }),
     );
+    const agent = projectTerminal(core);
     if (!agent || agent.terminal_id !== terminal) {
       throw new GatewayError(409, "这个 Agent 已变化，请重新选择。");
     }
-    return agent;
+    return {
+      ...agent,
+      turn: core.turn ?? 0,
+      status_ms: core.status_ms ?? null,
+    };
+  };
+  const interactive = (
+    agent: Awaited<ReturnType<typeof findAgent>>,
+    text: string,
+  ) => {
+    if (agent.agent_status !== "blocked") return null;
+    const parsed = readDialog(agent.agent, text);
+    if (!parsed) return null;
+    const id = NodeCrypto.createHash("sha256")
+      .update(
+        JSON.stringify([
+          agent.terminal_id,
+          agent.turn,
+          agent.status_ms,
+          parsed.signature,
+          parsed.options,
+        ]),
+      )
+      .digest("hex");
+    return {
+      parsed,
+      wire: {
+        id,
+        family: parsed.family,
+        question: parsed.question,
+        subject: parsed.subject,
+        options: parsed.options.map(({ id, label, description }) => ({
+          id,
+          label,
+          ...(description ? { description } : {}),
+        })),
+      },
+    };
   };
   return NodeHttp.createServer(async (request, response) => {
     const send = (status: number, value: object) => {
@@ -260,7 +303,7 @@ export function createHerdrGateway(options: {
       if (request.method === "GET" && url.pathname === "/api/herdr/agents") {
         send(200, {
           protocol: "t3-herdr-v1",
-          capabilities: ["terminal-input-v1"],
+          capabilities: ["terminal-input-v1", "touch-dialog-v1"],
           gateway_id: gatewayID,
           ...(await snapshot()),
         });
@@ -269,31 +312,46 @@ export function createHerdrGateway(options: {
         url.pathname === "/api/herdr/output"
       ) {
         const pane = url.searchParams.get("pane_id") ?? "";
-        await findAgent(pane, url.searchParams.get("terminal_id") ?? "");
+        const agent = await findAgent(
+          pane,
+          url.searchParams.get("terminal_id") ?? "",
+        );
         const result = decodeRead(
           await callHerdr(options.socketPath, "terminal.read", {
             terminal: pane,
             lines: 0,
           }),
         );
-        send(200, { text: result.text });
+        const dialog = interactive(agent, result.text);
+        send(200, {
+          text: result.text,
+          ...(dialog ? { dialog: dialog.wire } : {}),
+        });
       } else if (
         request.method === "POST" &&
-        ["/api/herdr/prompt", "/api/herdr/input", "/api/herdr/keys"].includes(
-          url.pathname,
-        )
+        [
+          "/api/herdr/prompt",
+          "/api/herdr/input",
+          "/api/herdr/keys",
+          "/api/herdr/answer",
+        ].includes(url.pathname)
       ) {
         const body =
-          url.pathname === "/api/herdr/keys"
-            ? await readBody(request, decodeKeys)
-            : await readBody(request, decodePrompt);
+          url.pathname === "/api/herdr/answer"
+            ? await readBody(request, decodeAnswer)
+            : url.pathname === "/api/herdr/keys"
+              ? await readBody(request, decodeKeys)
+              : await readBody(request, decodePrompt);
         if (body.gateway_id !== gatewayID)
           throw new GatewayError(409, "网关已重启，请刷新后再操作。");
         if (
           !/^[\w:-]{1,100}$/.test(body.request_id) ||
-          ("keys" in body
-            ? body.keys.length < 1 || body.keys.length > 32
-            : !body.text.trim() || body.text.length > 8_000)
+          ("dialog_id" in body
+            ? !/^[a-f0-9]{64}$/.test(body.dialog_id) ||
+              !/^[0-9]{1,2}$/.test(body.option_id)
+            : "keys" in body
+              ? body.keys.length < 1 || body.keys.length > 32
+              : !body.text.trim() || body.text.length > 8_000)
         ) {
           throw new GatewayError(400, "消息、按键或请求编号不正确。");
         }
@@ -311,7 +369,39 @@ export function createHerdrGateway(options: {
           // Retain failures too: a lost reply must never replay a confirmation key.
           const result = (async () => {
             const agent = await findAgent(body.pane_id, body.terminal_id);
-            if ("keys" in body) {
+            if ("dialog_id" in body) {
+              const result = decodeRead(
+                await callHerdr(options.socketPath, "terminal.read", {
+                  terminal: body.pane_id,
+                  lines: 0,
+                }),
+              );
+              const current = await findAgent(body.pane_id, body.terminal_id);
+              const dialog = interactive(current, result.text);
+              const option = dialog?.parsed.options.find(
+                (o) => o.id === body.option_id,
+              );
+              if (
+                !dialog ||
+                dialog.wire.id !== body.dialog_id ||
+                !option ||
+                consumedDialogs.has(body.dialog_id)
+              )
+                throw new GatewayError(
+                  409,
+                  "提示已变化或已处理，请查看最新选项后再点。",
+                );
+              // Reserve before writing: a second device or an uncertain reply must not commit it twice.
+              consumedDialogs.add(body.dialog_id);
+              decodeSubmitted(
+                await callHerdr(
+                  options.socketPath,
+                  "terminal.keys",
+                  { terminal: body.pane_id, keys: option.keys },
+                  15_000,
+                ),
+              );
+            } else if ("keys" in body) {
               decodeSubmitted(
                 await callHerdr(
                   options.socketPath,

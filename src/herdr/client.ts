@@ -7,6 +7,7 @@ import {
   type HerdrConnection,
   type HerdrPrompt,
   type HerdrKeys,
+  type HerdrAnswer,
 } from "./contracts.ts";
 
 const decodeError = Schema.decodeUnknownSync(
@@ -85,7 +86,7 @@ export class HerdrClient {
     path: string,
     decode: (value: unknown) => T,
     signal: AbortSignal,
-    body?: HerdrPrompt | HerdrKeys,
+    body?: HerdrPrompt | HerdrKeys | HerdrAnswer,
   ) {
     const timeout = new AbortController();
     const abort = () => timeout.abort();
@@ -149,6 +150,9 @@ export class HerdrClient {
   }
   input(body: HerdrPrompt, signal: AbortSignal) {
     return this.request("/api/herdr/input", decodeReceipt, signal, body);
+  }
+  answer(body: HerdrAnswer, signal: AbortSignal) {
+    return this.request("/api/herdr/answer", decodeReceipt, signal, body);
   }
   keys(body: HerdrKeys, signal: AbortSignal) {
     return this.request("/api/herdr/keys", decodeReceipt, signal, body);

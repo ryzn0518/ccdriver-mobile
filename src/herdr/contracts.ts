@@ -31,7 +31,33 @@ export const HerdrSnapshot = Schema.Struct({
 });
 export type HerdrSnapshot = typeof HerdrSnapshot.Type;
 
-export const HerdrOutput = Schema.Struct({ text: Schema.String });
+export const HerdrDialog = Schema.Struct({
+  id: Schema.String,
+  family: Schema.Literals(["permission", "select", "trust", "plan"]),
+  question: Schema.String,
+  subject: Schema.String,
+  options: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      description: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
+export type HerdrDialog = typeof HerdrDialog.Type;
+export const HerdrOutput = Schema.Struct({
+  text: Schema.String,
+  dialog: Schema.optionalKey(HerdrDialog),
+});
+export const HerdrAnswer = Schema.Struct({
+  gateway_id: Schema.String,
+  request_id: Schema.String,
+  pane_id: Schema.String,
+  terminal_id: Schema.String,
+  dialog_id: Schema.String,
+  option_id: Schema.String,
+});
+export type HerdrAnswer = typeof HerdrAnswer.Type;
 
 export const HerdrPrompt = Schema.Struct({
   gateway_id: Schema.String,

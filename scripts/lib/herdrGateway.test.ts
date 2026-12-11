@@ -16,6 +16,8 @@ async function fixture() {
       loseReply: false,
       terminal: 17,
       status: "idle",
+      output: "中文输出",
+      turn: 1,
       malformedRead: false,
       coreError: false,
       keys: [] as { terminal: string; keys: string[] }[],
@@ -44,6 +46,7 @@ async function fixture() {
           pid: 12,
           foreground: { pid: state.terminal },
           state: "live",
+          turn: state.turn,
           status: { app: "codex", state: state.status },
           title: "当前开发会话",
           labels: { where: "t3code / 1" },
@@ -75,7 +78,7 @@ async function fixture() {
           expect(["t1", "t2", "remote/t9"]).toContain(request.params.terminal);
           expect(request.params.lines).toBe(0);
           result = {
-            text: state.malformedRead ? null : "中文输出",
+            text: state.malformedRead ? null : state.output,
             complete: true,
             how: "screen",
           };
@@ -394,5 +397,78 @@ it("deduplicates dialog keys and refuses stale recipients before delivering any 
   const uncertain = { ...request, request_id: "lost-1" };
   expect((await test.call("/api/herdr/keys", uncertain)).status).toBe(502);
   expect((await test.call("/api/herdr/keys", uncertain)).status).toBe(502);
+  expect(test.state.keys).toHaveLength(2);
+});
+
+it("binds a touch answer to the freshly read prompt, deduplicates taps, and preserves remote addresses", async () => {
+  await using test = await fixture();
+  test.state.status = "blocked";
+  test.state.output = await NodeFSP.readFile(
+    new URL(
+      "../../src/herdr/fixtures/codex--approval-exec.txt",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const agents = (await (await test.call("/api/herdr/agents")).json()).agents;
+  const remote = agents.find(
+    (a: { pane_id: string }) => a.pane_id === "remote/t9",
+  );
+  const output = async () =>
+    await (
+      await test.call(
+        `/api/herdr/output?${new URLSearchParams({ pane_id: remote.pane_id, terminal_id: remote.terminal_id })}`,
+      )
+    ).json();
+  const shown = await output();
+  expect(shown.dialog.options.map((o: { label: string }) => o.label)).toEqual([
+    "Yes, proceed",
+    "No, and tell Codex what to do differently",
+  ]);
+  const answer = {
+    ...test.prompt,
+    pane_id: remote.pane_id,
+    terminal_id: remote.terminal_id,
+    dialog_id: shown.dialog.id,
+    option_id: shown.dialog.options[1].id,
+  };
+  test.state.output = test.state.output.replaceAll(
+    "touch /tmp/collie-codex-probe.txt",
+    "touch /tmp/a-different-file.txt",
+  );
+  const stale = await test.call("/api/herdr/answer", answer);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ submitted: false });
+  expect(test.state.keys).toEqual([]);
+  test.state.output = test.state.output.replaceAll(
+    "touch /tmp/a-different-file.txt",
+    "touch /tmp/collie-codex-probe.txt",
+  );
+  const fresh = { ...answer, request_id: "touch-answer-2" };
+  const replies = await Promise.all([
+    test.call("/api/herdr/answer", fresh),
+    test.call("/api/herdr/answer", fresh),
+  ]);
+  expect(replies.map((r) => r.status)).toEqual([200, 200]);
+  expect(test.state.keys).toEqual([{ terminal: "remote/t9", keys: ["3"] }]);
+  expect(
+    (
+      await test.call("/api/herdr/answer", {
+        ...fresh,
+        request_id: "double-tap",
+      })
+    ).status,
+  ).toBe(409);
+  test.state.turn++;
+  const next = await output();
+  expect(next.dialog.id).not.toBe(shown.dialog.id);
+  test.state.loseReply = true;
+  const uncertain = {
+    ...fresh,
+    request_id: "lost-touch-reply",
+    dialog_id: next.dialog.id,
+  };
+  expect((await test.call("/api/herdr/answer", uncertain)).status).toBe(502);
+  expect((await test.call("/api/herdr/answer", uncertain)).status).toBe(502);
   expect(test.state.keys).toHaveLength(2);
 });

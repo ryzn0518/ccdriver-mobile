@@ -6,12 +6,12 @@ const config: ExpoConfig = {
   version: "0.1.0",
   icon: "./assets/icon.png",
   orientation: "default",
-  userInterfaceStyle: "dark",
+  userInterfaceStyle: "automatic",
   scheme: "ccdriver-dev",
   updates: { enabled: false },
   ios: {
     bundleIdentifier: "com.diaojunxian.ccdriver.dev",
-    buildNumber: "4",
+    buildNumber: "5",
     supportsTablet: true,
     infoPlist: {
       NSLocalNetworkUsageDescription: "通过 NetBird 连接你的 Herdr。",

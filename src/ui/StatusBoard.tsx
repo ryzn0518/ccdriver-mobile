@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { HerdrAgent } from "../herdr/contracts.ts";
-import { colors } from "./theme.ts";
+import { themedStyles } from "./AppTheme.tsx";
 
 export const statusTitles = {
   blocked: "Needs you",
@@ -22,6 +22,7 @@ export function StatusBoard({
   value: StatusFilter;
   onChange(value: StatusFilter): void;
 }) {
+  const { colors, scheme, styles } = useStyles();
   return (
     <View style={styles.root}>
       <View style={styles.columns}>
@@ -83,37 +84,39 @@ export function StatusBoard({
   );
 }
 
-const styles = StyleSheet.create({
-  root: { gap: 4, paddingHorizontal: 20, paddingTop: 16 },
-  columns: { flexDirection: "row", gap: 8 },
-  column: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 84,
-    paddingVertical: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    backgroundColor: colors.panel,
-    borderRadius: 8,
-    borderBottomWidth: 2,
-  },
-  active: { backgroundColor: colors.input },
-  pressed: { opacity: 0.65 },
-  number: {
-    fontSize: 26,
-    lineHeight: 30,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-  },
-  label: { fontSize: 11, fontWeight: "500", color: colors.secondary },
-  options: { flexDirection: "row", gap: 8 },
-  option: {
-    minHeight: 44,
-    justifyContent: "center",
-    paddingHorizontal: 12,
-    borderRadius: 8,
-  },
-  optionActive: { backgroundColor: colors.panel },
-  optionLabel: { fontSize: 12, color: colors.muted },
-});
+const useStyles = themedStyles((colors) =>
+  StyleSheet.create({
+    root: { gap: 4, paddingHorizontal: 20, paddingTop: 16 },
+    columns: { flexDirection: "row", gap: 8 },
+    column: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 84,
+      paddingVertical: 12,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      backgroundColor: colors.panel,
+      borderRadius: 8,
+      borderBottomWidth: 2,
+    },
+    active: { backgroundColor: colors.input },
+    pressed: { opacity: 0.65 },
+    number: {
+      fontSize: 26,
+      lineHeight: 30,
+      fontWeight: "600",
+      fontVariant: ["tabular-nums"],
+    },
+    label: { fontSize: 11, fontWeight: "500", color: colors.secondary },
+    options: { flexDirection: "row", gap: 8 },
+    option: {
+      minHeight: 44,
+      justifyContent: "center",
+      paddingHorizontal: 12,
+      borderRadius: 8,
+    },
+    optionActive: { backgroundColor: colors.panel },
+    optionLabel: { fontSize: 12, color: colors.muted },
+  }),
+);

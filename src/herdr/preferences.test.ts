@@ -77,3 +77,73 @@ it("keeps the draft in memory on storage failure and can save after storage reco
   await restored.load();
   expect(restored.getSnapshot().drafts.terminal).toBe("恢复后保存");
 });
+
+it("migrates old drafts and pins, persists independent session colors and can restore defaults", async () => {
+  let disk = JSON.stringify({
+    drafts: { legacy: "已有草稿" },
+    pinned: ["legacy"],
+  });
+  const store = {
+    read: async () => disk,
+    write: async (_key: string, value: string) => {
+      disk = value;
+    },
+  };
+  const prefs = new WorkspacePreferences(store);
+  await prefs.load();
+  expect(prefs.getSnapshot()).toMatchObject({
+    theme: "dark",
+    drafts: { legacy: "已有草稿" },
+    pinned: ["legacy"],
+    appearances: {},
+  });
+  const local = terminalPreferenceKey("http://100.90.214.15:8787", "t1");
+  const other = terminalPreferenceKey("http://100.88.1.6:8787", "t1");
+  prefs.setTheme("system");
+  prefs.setAppearance(local, { preset: "blue", foreground: "#f0f0f0" });
+  prefs.setAppearance(other, { preset: "green" });
+  await prefs.flush();
+  const reopened = new WorkspacePreferences(store);
+  await reopened.load();
+  expect(reopened.getSnapshot()).toMatchObject({
+    theme: "system",
+    drafts: { legacy: "已有草稿" },
+    pinned: ["legacy"],
+    appearances: {
+      [local]: { preset: "blue", foreground: "#f0f0f0" },
+      [other]: { preset: "green" },
+    },
+  });
+  reopened.setAppearance(local, { preset: "default" });
+  await reopened.flush();
+  const restored = new WorkspacePreferences(store);
+  await restored.load();
+  expect(restored.getSnapshot().appearances[local]).toBeUndefined();
+  expect(restored.getSnapshot().appearances[other]).toEqual({
+    preset: "green",
+  });
+});
+
+it("ignores invalid appearance fields without discarding valid drafts and pins", async () => {
+  const prefs = new WorkspacePreferences({
+    read: async () =>
+      JSON.stringify({
+        drafts: { old: "保留输入" },
+        pinned: ["old"],
+        theme: "invalid",
+        appearances: {
+          good: { preset: "blue", background: "bad" },
+          broken: { preset: "missing" },
+        },
+      }),
+    write: async () => {},
+  });
+  await prefs.load();
+  expect(prefs.getSnapshot()).toMatchObject({
+    theme: "dark",
+    drafts: { old: "保留输入" },
+    pinned: ["old"],
+    appearances: { good: { preset: "blue" } },
+    error: null,
+  });
+});

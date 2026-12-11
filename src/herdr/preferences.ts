@@ -1,3 +1,10 @@
+import {
+  isThemeMode,
+  readSessionAppearance,
+  type SessionAppearance,
+  type ThemeMode,
+} from "../appearance.ts";
+
 interface Storage {
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
@@ -8,6 +15,8 @@ interface PreferencesState {
   drafts: Readonly<Record<string, string>>;
   pinned: readonly string[];
   error: string | null;
+  theme: ThemeMode;
+  appearances: Readonly<Record<string, SessionAppearance>>;
 }
 
 const key = "ccdriver.workspace.v1";
@@ -20,6 +29,8 @@ export class WorkspacePreferences {
     drafts: {},
     pinned: [],
     error: null,
+    theme: "dark",
+    appearances: {},
   };
   private listeners = new Set<() => void>();
   private pending: string | null = null;
@@ -63,9 +74,23 @@ export class WorkspacePreferences {
         ready: true,
         drafts: value.drafts as Record<string, string>,
         pinned: value.pinned,
+        theme:
+          "theme" in value && isThemeMode(value.theme) ? value.theme : "dark",
+        appearances:
+          "appearances" in value &&
+          value.appearances &&
+          typeof value.appearances === "object" &&
+          !Array.isArray(value.appearances)
+            ? Object.fromEntries(
+                Object.entries(value.appearances).flatMap(([key, item]) => {
+                  const appearance = readSessionAppearance(item);
+                  return appearance ? [[key, appearance]] : [];
+                }),
+              )
+            : {},
       });
     } catch {
-      this.update({ ready: true, error: "无法读取本机草稿和置顶记录。" });
+      this.update({ ready: true, error: "无法读取本机设置。" });
     }
   }
   setDraft(terminal: string, text: string) {
@@ -84,10 +109,30 @@ export class WorkspacePreferences {
     this.update({ pinned });
     this.persist();
   }
+  setTheme(theme: ThemeMode) {
+    if (!this.state.ready) return;
+    this.update({ theme });
+    this.persist();
+  }
+  setAppearance(terminal: string, appearance: SessionAppearance) {
+    if (!this.state.ready) return;
+    const appearances = { ...this.state.appearances };
+    if (
+      appearance.preset === "default" &&
+      !appearance.background &&
+      !appearance.foreground
+    )
+      delete appearances[terminal];
+    else appearances[terminal] = appearance;
+    this.update({ appearances });
+    this.persist();
+  }
   private persist() {
     this.pending = JSON.stringify({
       drafts: this.state.drafts,
       pinned: this.state.pinned,
+      theme: this.state.theme,
+      appearances: this.state.appearances,
     });
     if (this.saving) return;
     this.saving = this.drain().finally(() => {
@@ -105,7 +150,7 @@ export class WorkspacePreferences {
       } catch {
         this.pending = null;
         this.update({
-          error: "草稿或置顶保存失败，请在关闭 App 前复制重要输入。",
+          error: "本机设置保存失败，请在关闭 App 前复制重要输入。",
         });
         return;
       }

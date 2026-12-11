@@ -46,7 +46,10 @@ import {
 } from "./herdr/presentation.ts";
 import { TerminalControls } from "./ui/TerminalControls.tsx";
 import { TerminalOutput } from "./ui/TerminalOutput.tsx";
-import { colors, statusLabels } from "./ui/theme.ts";
+import { statusLabels } from "./ui/theme.ts";
+import { AppThemeProvider, themedStyles } from "./ui/AppTheme.tsx";
+import { AppearanceSettings } from "./ui/AppearanceSettings.tsx";
+import { SessionAppearanceSheet } from "./ui/SessionAppearanceSheet.tsx";
 
 function makeController() {
   return new HerdrController({
@@ -79,6 +82,7 @@ function Button({
   disabled?: boolean;
   primary?: boolean;
 }) {
+  const { styles } = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -100,11 +104,14 @@ function Button({
 }
 
 function Field({ label, ...props }: TextInputProps & { label: string }) {
+  const { colors, scheme, styles } = useStyles();
   return (
     <View style={styles.field}>
       <Text style={styles.secondary}>{label}</Text>
       <TextInput
         {...props}
+        keyboardAppearance={scheme}
+        selectionColor={colors.accent}
         accessibilityLabel={label}
         autoCorrect={false}
         autoCapitalize="none"
@@ -115,7 +122,8 @@ function Field({ label, ...props }: TextInputProps & { label: string }) {
   );
 }
 
-function Client() {
+function Client({ preferences }: { preferences: WorkspacePreferences }) {
+  const { colors, scheme, styles } = useStyles();
   const [controller] = useState(makeController);
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -123,13 +131,6 @@ function Client() {
   );
   const [origin, setOrigin] = useState("");
   const [token, setToken] = useState("");
-  const [preferences] = useState(
-    () =>
-      new WorkspacePreferences({
-        read: (key) => AsyncStorage.getItem(key),
-        write: (key, value) => AsyncStorage.setItem(key, value),
-      }),
-  );
   const prefs = useSyncExternalStore(
     preferences.subscribe,
     preferences.getSnapshot,
@@ -144,6 +145,7 @@ function Client() {
   const [tab, setTab] = useState<"agents" | "machines">("agents");
   const [fontSize, setFontSize] = useState(13);
   const [settings, setSettings] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const connection = state.connection?.origin;
   const selectedID = state.selected?.terminal_id;
@@ -152,6 +154,10 @@ function Client() {
       ? terminalPreferenceKey(connection, selectedID)
       : null;
   const draft = preferenceKey ? (prefs.drafts[preferenceKey] ?? "") : "";
+  const appearanceOf = (agent: HerdrAgent) =>
+    connection
+      ? prefs.appearances[terminalPreferenceKey(connection, agent.terminal_id)]
+      : undefined;
   const pinned = useMemo(
     () =>
       new Set(
@@ -200,6 +206,7 @@ function Client() {
     setCopied(false);
     controller.select(agent);
     setSwitcher(false);
+    setPaletteOpen(false);
   };
   const togglePin = (agent: HerdrAgent) => {
     if (connection)
@@ -211,7 +218,6 @@ function Client() {
   // Restore the existing app's saved connection from the same Keychain key.
   useEffect(() => {
     void controller.load();
-    void preferences.load();
   }, [controller, preferences]);
 
   // Keep terminal controls visible when the software keyboard reduces the viewport.
@@ -334,7 +340,9 @@ function Client() {
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
-      <StatusBar barStyle="light-content" />
+      <StatusBar
+        barStyle={scheme === "dark" ? "light-content" : "dark-content"}
+      />
       <KeyboardAvoidingView
         style={styles.fill}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -355,7 +363,7 @@ function Client() {
             </Text>
           )}
           <Button
-            label={settings ? "返回" : "连接设置"}
+            label={settings ? "返回" : "设置"}
             onPress={() => setSettings(!settings)}
             disabled={state.busy}
           />
@@ -406,7 +414,14 @@ function Client() {
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={styles.form}
           >
-            <Text style={styles.heading}>你的 Herdr，随身带着。</Text>
+            <AppearanceSettings
+              value={prefs.theme}
+              disabled={!prefs.ready}
+              onChange={(mode) => preferences.setTheme(mode)}
+            />
+            <Text style={styles.heading}>
+              {connection ? "连接" : "你的 Herdr，随身带着。"}
+            </Text>
             <Text style={styles.secondary}>
               沿用当前 NetBird 连接，填写原来的服务器地址和访问令牌。
             </Text>
@@ -544,6 +559,14 @@ function Client() {
                   onPress={() => togglePin(selected)}
                 />
                 <Button
+                  label="会话配色"
+                  disabled={!prefs.ready}
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setPaletteOpen(true);
+                  }}
+                />
+                <Button
                   label="A−"
                   disabled={fontSize <= 10}
                   onPress={() => setFontSize((size) => size - 1)}
@@ -568,6 +591,9 @@ function Client() {
               key={selected.terminal_id}
               text={state.output}
               fontSize={fontSize}
+              appearance={
+                preferenceKey ? prefs.appearances[preferenceKey] : undefined
+              }
             />
             <View style={styles.composer}>
               {state.pending ? (
@@ -636,6 +662,8 @@ function Client() {
               ) : null}
               <View style={styles.composerRow}>
                 <TextInput
+                  keyboardAppearance={scheme}
+                  selectionColor={colors.accent}
                   accessibilityLabel={
                     useTerminalInput ? "终端输入并回车" : "给 Agent 的消息"
                   }
@@ -799,6 +827,7 @@ function Client() {
                   renderItem={({ item }) => (
                     <AgentCard
                       agent={item}
+                      appearance={appearanceOf(item)}
                       pinned={pinned.has(item.terminal_id)}
                       disabled={state.busy || !prefs.ready}
                       onPin={() => togglePin(item)}
@@ -834,164 +863,200 @@ function Client() {
           onClose={() => setSwitcher(false)}
           onSelect={openAgent}
           onPin={togglePin}
+          appearanceOf={appearanceOf}
         />
+        {paletteOpen && selected && preferenceKey && !settings ? (
+          <SessionAppearanceSheet
+            key={preferenceKey}
+            title={titleOf(selected)}
+            appearance={prefs.appearances[preferenceKey]}
+            onChange={(value) =>
+              preferences.setAppearance(preferenceKey, value)
+            }
+            onClose={() => setPaletteOpen(false)}
+          />
+        ) : null}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 export default function App() {
+  const [preferences] = useState(
+    () =>
+      new WorkspacePreferences({
+        read: (key) => AsyncStorage.getItem(key),
+        write: (key, value) => AsyncStorage.setItem(key, value),
+      }),
+  );
+  const prefs = useSyncExternalStore(
+    preferences.subscribe,
+    preferences.getSnapshot,
+  );
+  // Load local appearance before subscribing native surfaces to its changes.
+  useEffect(() => {
+    void preferences.load();
+  }, [preferences]);
   return (
     <SafeAreaProvider>
-      <Client />
+      <AppThemeProvider mode={prefs.theme}>
+        <Client preferences={preferences} />
+      </AppThemeProvider>
     </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({
-  fill: { flex: 1 },
-  safe: { flex: 1, backgroundColor: colors.screen },
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-  },
-  brand: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: colors.ink,
-    letterSpacing: -0.5,
-  },
-  brandDot: { color: colors.accent },
-  connectionLine: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 20,
-    paddingBottom: 8,
-  },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  refresh: {
-    marginLeft: "auto",
-    padding: 12,
-    minHeight: 44,
-    justifyContent: "center",
-  },
-  heading: {
-    fontSize: 28,
-    fontWeight: "600",
-    color: colors.ink,
-    letterSpacing: -0.7,
-  },
-  secondary: { color: colors.secondary, fontSize: 14, lineHeight: 21 },
-  meta: { color: colors.muted, fontSize: 12, lineHeight: 18 },
-  error: {
-    color: colors.blocked,
-    backgroundColor: colors.panel,
-    padding: 16,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  form: { padding: 20, gap: 24 },
-  field: { gap: 8 },
-  input: {
-    minHeight: 48,
-    backgroundColor: colors.input,
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 16,
-    color: colors.ink,
-  },
-  address: { fontFamily: "Menlo", color: colors.accent, fontSize: 14 },
-  button: {
-    minHeight: 44,
-    minWidth: 44,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    backgroundColor: colors.panel,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  buttonText: { fontSize: 14, fontWeight: "500", color: colors.secondary },
-  primaryButton: { backgroundColor: colors.accent },
-  primaryText: { color: colors.screen, fontWeight: "600" },
-  disabled: { opacity: 0.35 },
-  pressed: { opacity: 0.65 },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-  },
-  boardHeading: { paddingHorizontal: 20, paddingTop: 12, gap: 8 },
-  bottomNav: {
-    flexDirection: "row",
-    gap: 12,
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.line,
-  },
-  navItem: { flex: 1 },
-  switchTitle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    minHeight: 44,
-  },
-  searchArea: { paddingHorizontal: 20, gap: 12 },
-  filters: { gap: 8, paddingBottom: 4 },
-  list: { paddingHorizontal: 20, paddingBottom: 24 },
-  sectionHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingTop: 24,
-    paddingBottom: 12,
-  },
-  sectionTitle: { fontSize: 14, fontWeight: "600", color: colors.secondary },
-  card: {
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-    paddingVertical: 16,
-  },
-  cardTitle: {
-    fontSize: 17,
-    lineHeight: 24,
-    fontWeight: "600",
-    color: colors.ink,
-    flex: 1,
-  },
-  chevron: { fontSize: 22, color: colors.muted },
-  status: { fontSize: 12, fontWeight: "500" },
-  empty: {
-    paddingVertical: 40,
-    fontSize: 14,
-    lineHeight: 24,
-    color: colors.secondary,
-  },
-  terminalHeader: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 12,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-  },
-  sessionTitle: { fontSize: 18, fontWeight: "600", color: colors.ink },
-  tools: { flexDirection: "row", gap: 8 },
-  composer: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.line,
-    padding: 12,
-    gap: 12,
-  },
-  composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
-  draft: { flex: 1, maxHeight: 144, paddingTop: 12, textAlignVertical: "top" },
-  hint: { fontSize: 12, color: colors.muted },
-  pending: { gap: 8 },
-});
+const useStyles = themedStyles((colors) =>
+  StyleSheet.create({
+    fill: { flex: 1 },
+    safe: { flex: 1, backgroundColor: colors.screen },
+    header: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 16,
+      paddingVertical: 8,
+    },
+    brand: {
+      fontSize: 22,
+      fontWeight: "700",
+      color: colors.ink,
+      letterSpacing: -0.5,
+    },
+    brandDot: { color: colors.accent },
+    connectionLine: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 20,
+      paddingBottom: 8,
+    },
+    dot: { width: 6, height: 6, borderRadius: 3 },
+    refresh: {
+      marginLeft: "auto",
+      padding: 12,
+      minHeight: 44,
+      justifyContent: "center",
+    },
+    heading: {
+      fontSize: 28,
+      fontWeight: "600",
+      color: colors.ink,
+      letterSpacing: -0.7,
+    },
+    secondary: { color: colors.secondary, fontSize: 14, lineHeight: 21 },
+    meta: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+    error: {
+      color: colors.blocked,
+      backgroundColor: colors.panel,
+      padding: 16,
+      fontSize: 14,
+      lineHeight: 20,
+    },
+    form: { padding: 20, gap: 24 },
+    field: { gap: 8 },
+    input: {
+      minHeight: 48,
+      backgroundColor: colors.input,
+      borderRadius: 8,
+      padding: 12,
+      fontSize: 16,
+      color: colors.ink,
+    },
+    address: { fontFamily: "Menlo", color: colors.accent, fontSize: 14 },
+    button: {
+      minHeight: 44,
+      minWidth: 44,
+      paddingHorizontal: 12,
+      paddingVertical: 12,
+      backgroundColor: colors.panel,
+      borderRadius: 8,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    buttonText: { fontSize: 14, fontWeight: "500", color: colors.secondary },
+    primaryButton: { backgroundColor: colors.accent },
+    primaryText: { color: colors.screen, fontWeight: "600" },
+    disabled: { opacity: 0.35 },
+    pressed: { opacity: 0.65 },
+    row: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 12,
+    },
+    boardHeading: { paddingHorizontal: 20, paddingTop: 12, gap: 8 },
+    bottomNav: {
+      flexDirection: "row",
+      gap: 12,
+      paddingHorizontal: 20,
+      paddingVertical: 12,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+    },
+    navItem: { flex: 1 },
+    switchTitle: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      minHeight: 44,
+    },
+    searchArea: { paddingHorizontal: 20, gap: 12 },
+    filters: { gap: 8, paddingBottom: 4 },
+    list: { paddingHorizontal: 20, paddingBottom: 24 },
+    sectionHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingTop: 24,
+      paddingBottom: 12,
+    },
+    sectionTitle: { fontSize: 14, fontWeight: "600", color: colors.secondary },
+    card: {
+      gap: 8,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.line,
+      paddingVertical: 16,
+    },
+    cardTitle: {
+      fontSize: 17,
+      lineHeight: 24,
+      fontWeight: "600",
+      color: colors.ink,
+      flex: 1,
+    },
+    chevron: { fontSize: 22, color: colors.muted },
+    status: { fontSize: 12, fontWeight: "500" },
+    empty: {
+      paddingVertical: 40,
+      fontSize: 14,
+      lineHeight: 24,
+      color: colors.secondary,
+    },
+    terminalHeader: {
+      paddingHorizontal: 16,
+      paddingTop: 8,
+      paddingBottom: 12,
+      gap: 8,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.line,
+    },
+    sessionTitle: { fontSize: 18, fontWeight: "600", color: colors.ink },
+    tools: { flexDirection: "row", gap: 8 },
+    composer: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+      padding: 12,
+      gap: 12,
+    },
+    composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+    draft: {
+      flex: 1,
+      maxHeight: 144,
+      paddingTop: 12,
+      textAlignVertical: "top",
+    },
+    hint: { fontSize: 12, color: colors.muted },
+    pending: { gap: 8 },
+  }),
+);

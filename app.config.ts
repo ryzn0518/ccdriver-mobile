@@ -4,12 +4,14 @@ const config: ExpoConfig = {
   name: "CCDriver",
   slug: "ccdriver-mobile",
   version: "0.1.0",
+  icon: "./assets/icon.png",
   orientation: "default",
   userInterfaceStyle: "dark",
   scheme: "ccdriver-dev",
   updates: { enabled: false },
   ios: {
     bundleIdentifier: "com.diaojunxian.ccdriver.dev",
+    buildNumber: "2",
     supportsTablet: true,
     infoPlist: {
       NSLocalNetworkUsageDescription: "通过 NetBird 连接你的 Herdr。",

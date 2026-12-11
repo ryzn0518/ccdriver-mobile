@@ -3,7 +3,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as Schema from "effect/Schema";
-import { HerdrAgent, HerdrPrompt } from "../../src/herdr/contracts.ts";
+import {
+  HerdrAgent,
+  HerdrPrompt,
+  HerdrKeys,
+} from "../../src/herdr/contracts.ts";
 
 const CoreTerminal = Schema.Struct({
   address: Schema.String,
@@ -42,6 +46,7 @@ const decodeRead = Schema.decodeUnknownSync(
   Schema.Struct({ text: Schema.String }),
 );
 const decodePrompt = Schema.decodeUnknownSync(HerdrPrompt);
+const decodeKeys = Schema.decodeUnknownSync(HerdrKeys);
 const decodeSubmitted = Schema.decodeUnknownSync(
   Schema.Struct({ turn: Schema.Number }),
 );
@@ -58,10 +63,12 @@ const decodeReply = Schema.decodeUnknownSync(
 
 // @effect-diagnostics-next-line extendsNativeError:off - This standalone Promise API does not use an Effect failure channel.
 class GatewayError extends Error {
+  readonly notSubmitted: boolean;
   readonly status: number;
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, notSubmitted = true) {
     super(message);
     this.status = status;
+    this.notSubmitted = notSubmitted;
   }
 }
 
@@ -103,12 +110,14 @@ function projectTerminal(
     name: terminal.name ?? terminal.labels.where ?? null,
     title: terminal.title || null,
     agent_status:
-      state === "idle" ||
-      state === "working" ||
-      state === "blocked" ||
-      state === "done"
-        ? state
-        : "unknown",
+      state === "error"
+        ? "blocked"
+        : state === "idle" ||
+            state === "working" ||
+            state === "blocked" ||
+            state === "done"
+          ? state
+          : "unknown",
   };
 }
 
@@ -128,13 +137,23 @@ export function callHerdr(
     };
     socket.setEncoding("utf8");
     socket.setTimeout(timeoutMs, () =>
-      fail(new GatewayError(504, "herdr 响应超时，操作结果可能未确认。")),
+      fail(
+        new GatewayError(504, "herdr 响应超时，操作结果可能未确认。", false),
+      ),
     );
     socket.on("error", () =>
-      fail(new GatewayError(502, "无法连接 herdr，请先在电脑上启动 herdr。")),
+      fail(
+        new GatewayError(
+          502,
+          "无法连接 herdr，请先在电脑上启动 herdr。",
+          false,
+        ),
+      ),
     );
     socket.on("end", () =>
-      fail(new GatewayError(502, "herdr 连接已关闭，操作结果可能未确认。")),
+      fail(
+        new GatewayError(502, "herdr 连接已关闭，操作结果可能未确认。", false),
+      ),
     );
     socket.on("connect", () =>
       socket.write(
@@ -144,7 +163,7 @@ export function callHerdr(
     socket.on("data", (chunk: string) => {
       buffer += chunk;
       if (Buffer.byteLength(buffer) > 1_048_576) {
-        fail(new GatewayError(502, "herdr 返回内容过大。"));
+        fail(new GatewayError(502, "herdr 返回内容过大。", false));
         return;
       }
       const newline = buffer.indexOf("\n");
@@ -153,16 +172,20 @@ export function callHerdr(
         const reply = decodeReply(JSON.parse(buffer.slice(0, newline)));
         if (reply.id !== id) throw new Error("Mismatched response");
         socket.destroy();
-        if (reply.error) reject(new GatewayError(409, reply.error.message));
+        if (reply.error)
+          reject(new GatewayError(409, reply.error.message, false));
         else resolve(reply.result);
       } catch {
-        fail(new GatewayError(502, "herdr 返回的数据不兼容。"));
+        fail(new GatewayError(502, "herdr 返回的数据不兼容。", false));
       }
     });
   });
 }
 
-async function readBody(request: NodeHttp.IncomingMessage) {
+async function readBody<T>(
+  request: NodeHttp.IncomingMessage,
+  decode: (value: unknown) => T,
+) {
   let length = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of request) {
@@ -172,7 +195,7 @@ async function readBody(request: NodeHttp.IncomingMessage) {
     chunks.push(bytes);
   }
   try {
-    return decodePrompt(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    return decode(JSON.parse(Buffer.concat(chunks).toString("utf8")));
   } catch {
     throw new GatewayError(400, "请求格式不正确。");
   }
@@ -237,6 +260,7 @@ export function createHerdrGateway(options: {
       if (request.method === "GET" && url.pathname === "/api/herdr/agents") {
         send(200, {
           protocol: "t3-herdr-v1",
+          capabilities: ["terminal-input-v1"],
           gateway_id: gatewayID,
           ...(await snapshot()),
         });
@@ -255,54 +279,74 @@ export function createHerdrGateway(options: {
         send(200, { text: result.text });
       } else if (
         request.method === "POST" &&
-        url.pathname === "/api/herdr/prompt"
+        ["/api/herdr/prompt", "/api/herdr/input", "/api/herdr/keys"].includes(
+          url.pathname,
+        )
       ) {
-        const body = await readBody(request);
+        const body =
+          url.pathname === "/api/herdr/keys"
+            ? await readBody(request, decodeKeys)
+            : await readBody(request, decodePrompt);
         if (body.gateway_id !== gatewayID)
-          throw new GatewayError(409, "网关已重启，请重新同步后核对输出。");
+          throw new GatewayError(409, "网关已重启，请刷新后再操作。");
         if (
-          !body.text.trim() ||
-          body.text.length > 8_000 ||
-          !/^[\w:-]{1,100}$/.test(body.request_id)
+          !/^[\w:-]{1,100}$/.test(body.request_id) ||
+          ("keys" in body
+            ? body.keys.length < 1 || body.keys.length > 32
+            : !body.text.trim() || body.text.length > 8_000)
         ) {
-          throw new GatewayError(400, "消息或请求编号不正确。");
+          throw new GatewayError(400, "消息、按键或请求编号不正确。");
         }
-        const payload = JSON.stringify(body);
+        const payload = JSON.stringify({ path: url.pathname, body });
         const existing = operations.get(body.request_id);
         if (existing && existing.payload !== payload)
-          throw new GatewayError(409, "请求编号已用于另一条消息。");
+          throw new GatewayError(409, "请求编号已用于另一项操作。");
         let operation = existing;
         if (!operation) {
           if (operations.size >= 1_000)
             throw new GatewayError(
               503,
-              "本次网关已达到发送上限，请重启后重新连接。",
+              "本次网关已达到操作上限，请重启后重新连接。",
             );
-          // Keep failed submissions too: a lost socket reply must never replay terminal input.
+          // Retain failures too: a lost reply must never replay a confirmation key.
           const result = (async () => {
             const agent = await findAgent(body.pane_id, body.terminal_id);
-            if (
-              agent.agent_status !== "idle" &&
-              agent.agent_status !== "done"
-            ) {
-              throw new GatewayError(
-                409,
-                "Agent 尚未就绪，请在电脑端处理当前操作。",
+            if ("keys" in body) {
+              decodeSubmitted(
+                await callHerdr(
+                  options.socketPath,
+                  "terminal.keys",
+                  { terminal: body.pane_id, keys: body.keys },
+                  15_000,
+                ),
+              );
+            } else {
+              const interactive = url.pathname === "/api/herdr/input";
+              if (
+                !interactive &&
+                agent.agent_status !== "idle" &&
+                agent.agent_status !== "done"
+              )
+                throw new GatewayError(
+                  409,
+                  "Agent 尚未就绪，请使用终端按键处理当前选择。",
+                );
+              decodeSubmitted(
+                await callHerdr(
+                  options.socketPath,
+                  "terminal.send",
+                  {
+                    terminal: body.pane_id,
+                    text: body.text,
+                    ...(interactive && agent.agent_status === "blocked"
+                      ? { force: true }
+                      : {}),
+                    ...(agent.agent_status === "idle" ? { if: "idle" } : {}),
+                  },
+                  75_000,
+                ),
               );
             }
-            decodeSubmitted(
-              await callHerdr(
-                options.socketPath,
-                "terminal.send",
-                {
-                  terminal: body.pane_id,
-                  text: body.text,
-                  // Core 0.1.22 has no "done" condition; blocked input is still rejected by Core.
-                  ...(agent.agent_status === "idle" ? { if: "idle" } : {}),
-                },
-                75_000,
-              ),
-            );
             return { submitted: true };
           })();
           operation = { payload, result };
@@ -314,6 +358,9 @@ export function createHerdrGateway(options: {
       }
     } catch (error) {
       send(error instanceof GatewayError ? error.status : 502, {
+        ...(error instanceof GatewayError && error.notSubmitted
+          ? { submitted: false }
+          : {}),
         error:
           error instanceof GatewayError
             ? error.message

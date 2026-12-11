@@ -25,9 +25,13 @@ it.each([
   },
 );
 
-it.each(["timeout", "caller"] as const)(
-  "distinguishes %s cancellation and clears the deadline",
-  async (source) => {
+it.each([
+  ["timeout", false],
+  ["caller", false],
+  ["timeout", true],
+] as const)(
+  "distinguishes %s cancellation and clears the deadline (write: %s)",
+  async (source, write) => {
     vi.useFakeTimers();
     try {
       const cancellation = new Error("Fetch request has been canceled");
@@ -44,10 +48,26 @@ it.each(["timeout", "caller"] as const)(
         fetcher,
       );
       const controller = new AbortController();
-      const result = client
-        .agents(controller.signal)
-        .catch((error: unknown) => error);
-      if (source === "timeout") await vi.advanceTimersByTimeAsync(15_000);
+      const result = (
+        write
+          ? client.prompt(
+              {
+                gateway_id: "g",
+                request_id: "r",
+                pane_id: "t1",
+                terminal_id: "terminal",
+                text: "hello",
+              },
+              controller.signal,
+            )
+          : client.agents(controller.signal)
+      ).catch((error: unknown) => error);
+      if (write) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(vi.getTimerCount()).toBe(1);
+      }
+      if (source === "timeout")
+        await vi.advanceTimersByTimeAsync(write ? 75_000 : 15_000);
       else controller.abort();
       if (source === "timeout") {
         expect(await result).toMatchObject({
@@ -94,11 +114,20 @@ function fixture() {
     loseReply: false,
     failSave: false,
     gateway: "gateway-1",
+    supportsInput: true,
+    refuse: false,
   };
   const fetcher: HerdrFetch = async (url, init) => {
-    if (url.endsWith("/prompt")) {
+    if (["/prompt", "/input", "/keys"].some((path) => url.endsWith(path))) {
       state.submissions++;
       if (state.loseReply) throw new Error("Lost reply");
+      if (state.refuse)
+        return {
+          ok: false,
+          status: 409,
+          url,
+          json: async () => ({ error: "Terminal changed", submitted: false }),
+        };
       return {
         ok: true,
         status: 200,
@@ -117,6 +146,9 @@ function fixture() {
           : {
               protocol: "t3-herdr-v1",
               gateway_id: state.gateway,
+              ...(state.supportsInput
+                ? { capabilities: ["terminal-input-v1"] }
+                : {}),
               agents: [agent],
             },
     };
@@ -158,6 +190,63 @@ it("retains an uncertain submission across restart without automatically resendi
   expect(test.state.submissions).toBe(1);
   await restarted.acknowledge();
   expect(restarted.getSnapshot().pending).toBe(false);
+  expect(test.state.submissions).toBe(1);
+});
+
+it("requires a fresh screen between manual key actions and never replays uncertain keys", async () => {
+  const test = fixture();
+  const controller = new HerdrController(test.ports);
+  await controller.connect(
+    "http://100.90.214.15:8787",
+    "device-token",
+    new AbortController().signal,
+  );
+  await controller.sync(new AbortController().signal);
+  expect(await controller.keys(["down"], new AbortController().signal)).toBe(
+    true,
+  );
+  expect(await controller.keys(["enter"], new AbortController().signal)).toBe(
+    false,
+  );
+  expect(test.state.submissions).toBe(1);
+  await controller.sync(new AbortController().signal);
+  expect(await controller.keys(["enter"], new AbortController().signal)).toBe(
+    true,
+  );
+  await controller.sync(new AbortController().signal);
+  test.state.loseReply = true;
+  expect(await controller.keys(["esc"], new AbortController().signal)).toBe(
+    false,
+  );
+  const restored = new HerdrController(test.ports);
+  await restored.load();
+  await restored.sync(new AbortController().signal);
+  expect(restored.getSnapshot().pending).toBe(true);
+  expect(await restored.keys(["enter"], new AbortController().signal)).toBe(
+    false,
+  );
+  expect(test.state.submissions).toBe(3);
+});
+
+it("clears a pending marker after an explicit non-delivery and rejects unsupported terminal input locally", async () => {
+  const test = fixture();
+  const controller = new HerdrController(test.ports);
+  await controller.connect(
+    "http://100.90.214.15:8787",
+    "device-token",
+    new AbortController().signal,
+  );
+  test.state.refuse = true;
+  expect(await controller.send("hello", new AbortController().signal)).toBe(
+    false,
+  );
+  expect(controller.getSnapshot().pending).toBe(false);
+  test.state.supportsInput = false;
+  await controller.sync(new AbortController().signal);
+  expect(await controller.keys(["enter"], new AbortController().signal)).toBe(
+    false,
+  );
+  expect(controller.getSnapshot().error).toMatch(/更新网关/);
   expect(test.state.submissions).toBe(1);
 });
 

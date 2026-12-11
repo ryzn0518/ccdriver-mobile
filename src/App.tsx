@@ -24,7 +24,7 @@ import * as Network from "expo-network";
 import * as Clipboard from "expo-clipboard";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { HerdrController } from "./herdr/controller.ts";
-import type { HerdrAgent } from "./herdr/contracts.ts";
+import type { HerdrAgent, HerdrKey } from "./herdr/contracts.ts";
 import {
   WorkspacePreferences,
   terminalPreferenceKey,
@@ -44,6 +44,7 @@ import {
   machinesOf,
   titleOf,
 } from "./herdr/presentation.ts";
+import { TerminalControls } from "./ui/TerminalControls.tsx";
 import { TerminalOutput } from "./ui/TerminalOutput.tsx";
 import { colors, statusLabels } from "./ui/theme.ts";
 
@@ -135,6 +136,8 @@ function Client() {
   );
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [switcher, setSwitcher] = useState(false);
+  const [manualTerminal, setManualTerminal] = useState<string | null>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState("");
   const [machine, setMachine] = useState("全部");
@@ -211,6 +214,22 @@ function Client() {
     void preferences.load();
   }, [controller, preferences]);
 
+  // Keep terminal controls visible when the software keyboard reduces the viewport.
+  useEffect(() => {
+    const show = Keyboard.addListener(
+      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
+      () => setKeyboardOpen(true),
+    );
+    const hide = Keyboard.addListener(
+      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
+      () => setKeyboardOpen(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
   // Poll only while foregrounded; abort reads on navigation or network changes.
   useEffect(() => {
     if (!connection) return;
@@ -273,24 +292,45 @@ function Client() {
   };
   const send = async () => {
     if (!preferenceKey) return;
-    const submitted = await controller.send(
-      draft,
-      new AbortController().signal,
-    );
+    Keyboard.dismiss();
+    const submitted = useTerminalInput
+      ? await controller.input(draft, new AbortController().signal)
+      : await controller.send(draft, new AbortController().signal);
     if (submitted) {
       preferences.setDraft(preferenceKey, "");
       refresh();
     }
   };
   const selected = state.selected;
+  const supportsInput = Boolean(
+    state.snapshot?.capabilities?.includes("terminal-input-v1"),
+  );
+  const useTerminalInput = Boolean(
+    selected &&
+    (manualTerminal === selectedID ||
+      !selected.agent ||
+      ["blocked", "unknown"].includes(selected.agent_status)),
+  );
+  const controlsReady =
+    state.phase === "ready" &&
+    !state.pending &&
+    !state.busy &&
+    state.inputReady &&
+    supportsInput;
   const readyToSend =
     prefs.ready &&
     selected &&
-    selected.agent &&
-    ["idle", "done"].includes(selected.agent_status) &&
-    state.phase === "ready" &&
-    !state.pending &&
-    !state.busy;
+    (useTerminalInput
+      ? controlsReady
+      : selected.agent &&
+        ["idle", "done"].includes(selected.agent_status) &&
+        state.phase === "ready" &&
+        !state.pending &&
+        !state.busy);
+  const pressKey = (key: HerdrKey) => {
+    Keyboard.dismiss();
+    void controller.keys([key], new AbortController().signal).then(refresh);
+  };
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
@@ -472,6 +512,7 @@ function Client() {
               </View>
               <ScrollView
                 horizontal
+                style={keyboardOpen ? { display: "none" } : undefined}
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.tools}
               >
@@ -553,37 +594,79 @@ function Client() {
                   />
                 </View>
               ) : null}
-              {selected.agent_status === "blocked" ? (
+              <View style={[styles.tools, keyboardOpen && { display: "none" }]}>
+                {selected.agent &&
+                !["blocked", "unknown"].includes(selected.agent_status) ? (
+                  <Button
+                    label="消息"
+                    primary={!useTerminalInput}
+                    disabled={state.busy}
+                    onPress={() => setManualTerminal(null)}
+                  />
+                ) : null}
+                <Button
+                  label="终端输入"
+                  primary={useTerminalInput}
+                  disabled={state.busy}
+                  onPress={() => setManualTerminal(selectedID ?? null)}
+                />
+              </View>
+              {useTerminalInput ? (
+                <>
+                  <Text style={styles.hint}>
+                    {state.busy
+                      ? "正在等待终端响应…"
+                      : "↑ ↓ 选择，回车确认当前选项；Esc 取消。下方文字输入会按回车提交。"}
+                  </Text>
+                  {supportsInput ? (
+                    <TerminalControls
+                      disabled={!controlsReady}
+                      onKey={pressKey}
+                    />
+                  ) : (
+                    <Text style={styles.hint}>
+                      电脑端网关还未启用终端控制，请更新网关后刷新。
+                    </Text>
+                  )}
+                </>
+              ) : selected.agent_status === "working" ? (
                 <Text style={styles.hint}>
-                  当前有审批或选择，请在电脑端处理后继续。
-                </Text>
-              ) : !selected.agent ? (
-                <Text style={styles.hint}>Shell 终端 · 当前可查看输出</Text>
-              ) : null}
-              {selected.agent_status === "working" ? (
-                <Text style={styles.hint}>
-                  Working · 可以先写草稿，等待 Agent 空闲后发送。
+                  Working · 可先写草稿，或切到“终端输入”直接操作。
                 </Text>
               ) : null}
               <View style={styles.composerRow}>
                 <TextInput
-                  accessibilityLabel="给 Agent 的消息"
-                  multiline
-                  editable={
-                    prefs.ready && !state.busy && Boolean(selected.agent)
+                  accessibilityLabel={
+                    useTerminalInput ? "终端输入并回车" : "给 Agent 的消息"
                   }
+                  multiline
+                  editable={prefs.ready && !state.busy}
                   value={draft}
                   maxLength={8_000}
                   onChangeText={(value) => {
                     if (preferenceKey)
                       preferences.setDraft(preferenceKey, value);
                   }}
-                  placeholder="给这个 Agent 发消息…"
+                  placeholder={
+                    useTerminalInput
+                      ? "输入文字并按回车…"
+                      : "给这个 Agent 发消息…"
+                  }
                   placeholderTextColor={colors.muted}
-                  style={[styles.input, styles.draft]}
+                  style={[
+                    styles.input,
+                    styles.draft,
+                    keyboardOpen && { maxHeight: 88 },
+                  ]}
                 />
                 <Button
-                  label={state.busy ? "发送中" : "发送 ↑"}
+                  label={
+                    state.busy
+                      ? "处理中"
+                      : useTerminalInput
+                        ? "输入 ↵"
+                        : "发送 ↑"
+                  }
                   primary
                   disabled={!readyToSend || !draft.trim()}
                   onPress={() => void send()}

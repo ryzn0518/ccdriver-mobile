@@ -23,13 +23,13 @@ pnpm ios:generate
 
 开发调试时先执行 `pnpm start`。打开生成的 `ios/CCDriver.xcworkspace`，选择自己的 Apple Team 和手机后运行；选择 Release 构建可脱离 Metro 独立运行。iOS 原生依赖从源码编译，适配当前 Xcode。`pnpm.overrides` 固定 ExpoModulesCore 58.0.22 / ExpoModulesJSI 58.0.15，后续版本使用了当前 Swift 6.2 编译器不能通过的并发检查写法。项目没有推送、关联域名、Widget、登录云服务等个人团队不支持的能力。
 
-`scripts/herdr-gateway.ts` 保留原有本机服务的源码，供迁移或单独部署使用。已经能连接的电脑继续使用现有服务即可，不需要重新部署：
+`scripts/herdr-gateway.ts` 保留原有本机服务的源码，供迁移或单独部署使用。需要终端按键或授权选择时，电脑端也要运行这个版本的网关；继续使用原地址和原令牌即可：
 
 ```sh
 pnpm gateway --bind <本机 NetBird IP> --token-file <现有令牌文件>
 ```
 
-第一版显示终端当前屏幕，并非完整聊天历史。Shell 只读；Agent 处于等待输入或完成时可发送，审批仍在电脑处理。发送结果不确定时保留待确认标记，不自动重发。后台暂停同步。
+第一版显示终端当前屏幕，并非完整聊天历史。普通消息在 Agent 等待输入或完成时发送。授权选择时，使用“终端输入”中的 ↑ / ↓ 移动、回车确认、Esc 取消，也支持 Tab、空格、数字、y / n。文字输入会按回车提交；Shell 也可以直接输入。按钮只发送你手动选择的按键。发送结果不确定时保留待确认标记，不自动重发。后台暂停同步。
 
 ## 来源
 

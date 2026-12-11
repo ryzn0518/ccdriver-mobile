@@ -3,8 +3,9 @@ import {
   HerdrConnection,
   type HerdrAgent,
   type HerdrSnapshot,
+  type HerdrKey,
 } from "./contracts.ts";
-import { HerdrClient, type HerdrFetch } from "./client.ts";
+import { HerdrClient, HerdrRequestError, type HerdrFetch } from "./client.ts";
 
 interface Storage {
   read(key: string): Promise<string | null>;
@@ -17,6 +18,7 @@ interface State {
   snapshot: HerdrSnapshot | null;
   selected: HerdrAgent | null;
   output: string;
+  inputReady: boolean;
   pending: boolean;
   busy: boolean;
   phase: "loading" | "unpaired" | "ready" | "offline";
@@ -31,6 +33,7 @@ const initialState: State = {
   snapshot: null,
   selected: null,
   output: "",
+  inputReady: false,
   pending: false,
   busy: false,
   phase: "loading",
@@ -129,7 +132,12 @@ export class HerdrController {
   select(agent: HerdrAgent | null) {
     if (this.state.busy) return;
     ++this.generation;
-    this.update({ selected: agent, output: "", error: null });
+    this.update({
+      selected: agent,
+      output: "",
+      inputReady: false,
+      error: null,
+    });
   }
   async sync(signal: AbortSignal) {
     const { connection } = this.state;
@@ -155,15 +163,15 @@ export class HerdrController {
         selected,
         error: null,
         phase: "ready",
-        ...(!selected ? { output: "" } : {}),
+        ...(!selected ? { output: "", inputReady: false } : {}),
       });
       if (selected) {
         const output = await client.output(selected, signal);
-        if (current()) this.update({ output: output.text });
+        if (current()) this.update({ output: output.text, inputReady: true });
       }
     } catch (error) {
       if (current()) {
-        this.update({ phase: "offline" });
+        this.update({ phase: "offline", inputReady: false });
         this.fail(error);
       }
     } finally {
@@ -171,6 +179,20 @@ export class HerdrController {
     }
   }
   async send(text: string, signal: AbortSignal) {
+    return this.perform({ kind: "prompt", text }, signal);
+  }
+  async input(text: string, signal: AbortSignal) {
+    return this.perform({ kind: "input", text }, signal);
+  }
+  async keys(keys: readonly HerdrKey[], signal: AbortSignal) {
+    return this.perform({ kind: "keys", keys }, signal);
+  }
+  private async perform(
+    action:
+      | { kind: "prompt" | "input"; text: string }
+      | { kind: "keys"; keys: readonly HerdrKey[] },
+    signal: AbortSignal,
+  ) {
     const { connection, snapshot, selected, pending, busy, phase } = this.state;
     if (
       !connection ||
@@ -179,35 +201,59 @@ export class HerdrController {
       pending ||
       busy ||
       phase !== "ready" ||
-      !text.trim()
+      (action.kind !== "keys" && !action.text.trim()) ||
+      (action.kind !== "prompt" && !this.state.inputReady)
     )
       return false;
-    const generation = this.generation;
-    this.update({ busy: true, error: null });
+    if (
+      action.kind !== "prompt" &&
+      !snapshot.capabilities?.includes("terminal-input-v1")
+    ) {
+      this.update({ error: "电脑端网关还不支持终端输入，请更新网关后刷新。" });
+      return false;
+    }
+    const generation = ++this.generation;
+    this.update({ busy: true, inputReady: false, error: null });
     try {
       const requestID = this.ports.newID();
       await this.ports.data.write(pendingKey(connection.origin), requestID);
       if (generation !== this.generation || signal.aborted) return false;
       this.update({ pending: true });
-      const receipt = await new HerdrClient(
-        connection,
-        this.ports.fetch,
-      ).prompt(
-        {
-          gateway_id: snapshot.gateway_id,
-          request_id: requestID,
-          pane_id: selected.pane_id,
-          terminal_id: selected.terminal_id,
-          text: text.trim(),
-        },
-        signal,
-      );
+      const client = new HerdrClient(connection, this.ports.fetch);
+      const target = {
+        gateway_id: snapshot.gateway_id,
+        request_id: requestID,
+        pane_id: selected.pane_id,
+        terminal_id: selected.terminal_id,
+      };
+      const receipt =
+        action.kind === "keys"
+          ? await client.keys({ ...target, keys: action.keys }, signal)
+          : action.kind === "input"
+            ? await client.input({ ...target, text: action.text }, signal)
+            : await client.prompt(
+                { ...target, text: action.text.trim() },
+                signal,
+              );
       if (!receipt.submitted) throw new Error("发送结果尚未确认，请核对输出。");
       await this.ports.data.remove(pendingKey(connection.origin));
       if (generation !== this.generation) return false;
       this.update({ pending: false });
       return true;
     } catch (error) {
+      if (
+        generation === this.generation &&
+        error instanceof HerdrRequestError &&
+        error.notSubmitted
+      ) {
+        try {
+          await this.ports.data.remove(pendingKey(connection.origin));
+          this.update({ pending: false });
+        } catch (storageError) {
+          this.fail(storageError);
+          return false;
+        }
+      }
       if (generation === this.generation) this.fail(error);
       return false;
     } finally {

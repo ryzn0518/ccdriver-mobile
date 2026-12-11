@@ -18,6 +18,8 @@ async function fixture() {
       status: "idle",
       malformedRead: false,
       coreError: false,
+      keys: [] as { terminal: string; keys: string[] }[],
+      interactiveInputs: 0,
     };
     const socket = NodeNet.createServer((connection) => {
       let buffer = "";
@@ -78,11 +80,18 @@ async function fixture() {
             how: "screen",
           };
         } else if (request.method === "terminal.send") {
-          expect(request.params.terminal).toBe("t1");
-          expect(request.params.force).toBeUndefined();
-          expect(request.params.if).toBe(
-            state.status === "idle" ? "idle" : undefined,
-          );
+          expect(["t1", "t2", "remote/t9"]).toContain(request.params.terminal);
+          if (request.params.force === true) {
+            expect(state.status).toBe("blocked");
+            state.interactiveInputs++;
+          } else {
+            expect(request.params.force).toBeUndefined();
+            expect(request.params.if).toBe(
+              request.params.terminal !== "t2" && state.status === "idle"
+                ? "idle"
+                : undefined,
+            );
+          }
           if (state.coreError) {
             connection.end(
               `${JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32000, message: "Agent is blocked", data: { kind: "blocked" } } })}\n`,
@@ -95,6 +104,15 @@ async function fixture() {
             return;
           }
           result = { turn: 1, status: state.status, started: true };
+        } else if (request.method === "terminal.keys") {
+          state.keys.push(
+            request.params as { terminal: string; keys: string[] },
+          );
+          if (state.loseReply) {
+            connection.end();
+            return;
+          }
+          result = { turn: 1, status: state.status };
         } else {
           connection.end(
             `${JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Method not found" } })}\n`,
@@ -272,4 +290,109 @@ it("rejects restarted gateways, replaced terminals and blocked agents before sen
     ).status,
   ).toBe(409);
   expect(test.state.prompts).toBe(0);
+});
+
+it("delivers manual dialog keys and interactive text to the selected local or remote terminal", async () => {
+  await using test = await fixture();
+  test.state.status = "blocked";
+  const snapshot = await (await test.call("/api/herdr/agents")).json();
+  expect(snapshot.capabilities).toContain("terminal-input-v1");
+  const remote = snapshot.agents.find(
+    (agent: { pane_id: string }) => agent.pane_id === "remote/t9",
+  );
+  const request = {
+    gateway_id: snapshot.gateway_id,
+    request_id: "key-1",
+    pane_id: remote.pane_id,
+    terminal_id: remote.terminal_id,
+    keys: ["down"],
+  };
+  expect((await test.call("/api/herdr/keys", request)).status).toBe(200);
+  expect(
+    (
+      await test.call("/api/herdr/keys", {
+        ...request,
+        request_id: "key-2",
+        keys: ["enter"],
+      })
+    ).status,
+  ).toBe(200);
+  expect(test.state.keys).toEqual([
+    { terminal: "remote/t9", keys: ["down"] },
+    { terminal: "remote/t9", keys: ["enter"] },
+  ]);
+  expect((await test.call("/api/herdr/prompt", test.prompt)).status).toBe(409);
+  expect(
+    (
+      await test.call("/api/herdr/input", {
+        ...test.prompt,
+        request_id: "answer-1",
+        text: "yes",
+      })
+    ).status,
+  ).toBe(200);
+  expect(test.state.interactiveInputs).toBe(1);
+  const shell = snapshot.agents.find(
+    (agent: { pane_id: string }) => agent.pane_id === "t2",
+  );
+  expect(
+    (
+      await test.call("/api/herdr/input", {
+        ...test.prompt,
+        request_id: "shell-1",
+        pane_id: shell.pane_id,
+        terminal_id: shell.terminal_id,
+        text: "echo hello",
+      })
+    ).status,
+  ).toBe(200);
+});
+
+it("deduplicates dialog keys and refuses stale recipients before delivering any key", async () => {
+  await using test = await fixture();
+  const request = { ...test.prompt, keys: ["enter"] };
+  expect((await test.call("/api/herdr/keys", request, false)).status).toBe(401);
+  expect(
+    (await test.call("/api/herdr/keys", { ...request, gateway_id: "old" }))
+      .status,
+  ).toBe(409);
+  test.state.terminal++;
+  const stale = await test.call("/api/herdr/keys", request);
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ submitted: false });
+  expect(test.state.keys).toEqual([]);
+  test.state.terminal--;
+  const valid = { ...request, request_id: "valid-1" };
+  const replies = await Promise.all([
+    test.call("/api/herdr/keys", valid),
+    test.call("/api/herdr/keys", valid),
+  ]);
+  expect(replies.map((reply) => reply.status)).toEqual([200, 200]);
+  expect(test.state.keys).toHaveLength(1);
+  expect(
+    (await test.call("/api/herdr/keys", { ...valid, keys: ["esc"] })).status,
+  ).toBe(409);
+  expect(
+    (
+      await test.call("/api/herdr/keys", {
+        ...valid,
+        request_id: "invalid",
+        keys: ["invalid-key"],
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await test.call("/api/herdr/keys", {
+        ...valid,
+        request_id: "empty",
+        keys: [],
+      })
+    ).status,
+  ).toBe(400);
+  test.state.loseReply = true;
+  const uncertain = { ...request, request_id: "lost-1" };
+  expect((await test.call("/api/herdr/keys", uncertain)).status).toBe(502);
+  expect((await test.call("/api/herdr/keys", uncertain)).status).toBe(502);
+  expect(test.state.keys).toHaveLength(2);
 });

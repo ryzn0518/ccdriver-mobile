@@ -6,14 +6,26 @@ import {
   type HerdrAgent,
   type HerdrConnection,
   type HerdrPrompt,
+  type HerdrKeys,
 } from "./contracts.ts";
 
 const decodeError = Schema.decodeUnknownSync(
-  Schema.Struct({ error: Schema.String }),
+  Schema.Struct({
+    error: Schema.String,
+    submitted: Schema.optionalKey(Schema.Literal(false)),
+  }),
 );
 const decodeSnapshot = Schema.decodeUnknownSync(HerdrSnapshot);
 const decodeOutput = Schema.decodeUnknownSync(HerdrOutput);
 const decodeReceipt = Schema.decodeUnknownSync(HerdrPromptReceipt);
+
+export class HerdrRequestError extends Error {
+  readonly notSubmitted: boolean;
+  constructor(message: string, notSubmitted: boolean) {
+    super(message);
+    this.notSubmitted = notSubmitted;
+  }
+}
 
 export function normalizeHerdrOrigin(input: string) {
   const url = new URL(input.trim());
@@ -73,14 +85,14 @@ export class HerdrClient {
     path: string,
     decode: (value: unknown) => T,
     signal: AbortSignal,
-    body?: HerdrPrompt,
+    body?: HerdrPrompt | HerdrKeys,
   ) {
     const timeout = new AbortController();
     const abort = () => timeout.abort();
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort);
     // @effect-diagnostics-next-line globalTimers:off - Native fetch cancellation also runs outside an Effect runtime.
-    const timer = setTimeout(abort, 15_000);
+    const timer = setTimeout(abort, body ? 90_000 : 15_000);
     try {
       const response = await this.fetcher(`${this.connection.origin}${path}`, {
         method: body ? "POST" : "GET",
@@ -102,7 +114,7 @@ export class HerdrClient {
       const value: unknown = await response.json();
       if (!response.ok) {
         const error = decodeError(value);
-        throw new Error(error.error);
+        throw new HerdrRequestError(error.error, error.submitted === false);
       }
       return decode(value);
     } catch (error) {
@@ -134,5 +146,11 @@ export class HerdrClient {
   }
   prompt(body: HerdrPrompt, signal: AbortSignal) {
     return this.request("/api/herdr/prompt", decodeReceipt, signal, body);
+  }
+  input(body: HerdrPrompt, signal: AbortSignal) {
+    return this.request("/api/herdr/input", decodeReceipt, signal, body);
+  }
+  keys(body: HerdrKeys, signal: AbortSignal) {
+    return this.request("/api/herdr/keys", decodeReceipt, signal, body);
   }
 }

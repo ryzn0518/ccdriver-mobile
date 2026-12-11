@@ -358,9 +358,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
               }}
             />
           ) : (
-            <Text style={styles.brand}>
-              ccdriver<Text style={styles.brandDot}> /</Text>
-            </Text>
+            <Text style={styles.brand}>ccdriver-mobile</Text>
           )}
           <Button
             label={settings ? "返回" : "设置"}
@@ -923,7 +921,6 @@ const useStyles = themedStyles((colors) =>
       color: colors.ink,
       letterSpacing: -0.5,
     },
-    brandDot: { color: colors.accent },
     connectionLine: {
       flexDirection: "row",
       alignItems: "center",

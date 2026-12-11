@@ -8,7 +8,7 @@
 
 离开电脑后，仍然可以知道哪个任务在工作、哪个任务需要你。CCDriver Mobile 是原生手机客户端，通过 NetBird 连接你自己的电脑，接着使用已有的 Herdr 会话。
 
-[了解功能与日常使用](docs/introduction.md) · [安装：Mac + NetBird + iPhone](docs/install.md) · [连接故障排查](docs/install.md#故障排查)
+[了解功能与日常使用](docs/introduction.md) · [为什么选择 NetBird](docs/introduction.md#为什么这样设计) · [安装：Mac + NetBird + iPhone](docs/install.md) · [连接故障排查](docs/install.md#故障排查)
 
 ## 可以做什么
 
@@ -30,6 +30,14 @@ flowchart LR
 ```
 
 电脑端服务和本仓库一起提供，负责把手机的操作交给已有的 Herdr。Agent 继续在电脑或远程机器上运行。手机只需保存一次服务器地址与访问令牌，日常使用时保持 NetBird 连接。
+
+## 为什么选择 NetBird
+
+NetBird 负责设备组网、加密通信和访问策略；Herdr 继续管理 Agent，会话展示和触屏操作由 CCDriver 提供。对于已有 NetBird 的部署，这样可以复用现有网络，不必再安装和维护另一套组网工具。
+
+Tailscale 同样能实现私网互访；项目当前选择 NetBird 作为统一的安装与验证方案。这里的网络由使用者自己管理，CCDriver 不绑定任何组织域名、登录入口或设备分组。当前通过 NetBird 内的 HTTP 地址和访问令牌连接，无需另建公网 HTTPS 入口。
+
+关于电脑端服务、HTTP、地址与令牌，以及扫码配对分别解决什么问题，见[设计取舍说明](docs/introduction.md#为什么这样设计)。
 
 ## 从这里开始
 

@@ -7,7 +7,7 @@ import {
 } from "./client.ts";
 
 it.each([
-  ["http://100.90.214.15:8787", true],
+  ["http://100.80.10.20:8787", true],
   ["http://100.64.0.1", true],
   ["http://100.127.255.255", true],
   ["http://100.128.0.1", false],
@@ -16,7 +16,7 @@ it.each([
   ["http://example.com", false],
   ["https://agent.example.com", true],
   ["https://user:secret@example.com", false],
-  ["http://100.90.214.15/api", false],
+  ["http://100.80.10.20/api", false],
 ])(
   "limits plain HTTP to the overlay and local addresses: %s",
   (address, allowed) => {
@@ -44,7 +44,7 @@ it.each([
             });
         });
       const client = new HerdrClient(
-        { origin: "http://100.90.214.15:8787", token: "device-token" },
+        { origin: "http://100.80.10.20:8787", token: "device-token" },
         fetcher,
       );
       const controller = new AbortController();
@@ -186,7 +186,7 @@ it("retains an uncertain submission across restart without automatically resendi
   const test = fixture();
   const first = new HerdrController(test.ports);
   await first.connect(
-    "http://100.90.214.15:8787",
+    "http://100.80.10.20:8787",
     "device-token",
     new AbortController().signal,
   );
@@ -211,7 +211,7 @@ it("requires a fresh screen between manual key actions and never replays uncerta
   const test = fixture();
   const controller = new HerdrController(test.ports);
   await controller.connect(
-    "http://100.90.214.15:8787",
+    "http://100.80.10.20:8787",
     "device-token",
     new AbortController().signal,
   );
@@ -246,7 +246,7 @@ it("clears a pending marker after an explicit non-delivery and rejects unsupport
   const test = fixture();
   const controller = new HerdrController(test.ports);
   await controller.connect(
-    "http://100.90.214.15:8787",
+    "http://100.80.10.20:8787",
     "device-token",
     new AbortController().signal,
   );
@@ -268,7 +268,7 @@ it("does not send terminal input if the pending marker cannot be saved", async (
   const test = fixture();
   const controller = new HerdrController(test.ports);
   await controller.connect(
-    "http://100.90.214.15:8787",
+    "http://100.80.10.20:8787",
     "device-token",
     new AbortController().signal,
   );
@@ -283,7 +283,7 @@ it("answers only the currently displayed dialog and clears it when switching ses
   const test = fixture();
   const controller = new HerdrController(test.ports);
   await controller.connect(
-    "http://100.90.214.15:8787",
+    "http://100.80.10.20:8787",
     "device-token",
     new AbortController().signal,
   );

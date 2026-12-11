@@ -2,7 +2,9 @@
 
 你的 Mac 运行 Herdr 和 CCDriver 电脑端服务，iPhone 通过同一个 NetBird 网络访问它。首次设置完成后，日常只需保持两端在线，再打开手机 App。
 
-[产品介绍与使用](introduction.md) · [返回 README](../README.md)
+[产品介绍与使用](introduction.md) · [为什么选择 NetBird](introduction.md#为什么这样设计) · [返回 README](../README.md)
+
+本指南适用于使用者自己的 NetBird 网络，不要求特定组织、管理后台域名或登录服务。组名、设备名称和示例 IP 都是可替换的部署配置；如果已有 NetBird 环境，复用现有配置即可。
 
 ## 准备工作
 

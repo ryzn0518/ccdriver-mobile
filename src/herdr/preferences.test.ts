@@ -19,12 +19,9 @@ it("preserves the latest draft and pins across restart while an older write is p
   };
   const prefs = new WorkspacePreferences(storage);
   await prefs.load();
-  const local = terminalPreferenceKey("http://100.90.214.15:8787", "local");
-  const remote = terminalPreferenceKey(
-    "http://100.90.214.15:8787",
-    "remote/t1",
-  );
-  const otherHost = terminalPreferenceKey("http://100.88.1.6:8787", "local");
+  const local = terminalPreferenceKey("http://100.80.10.20:8787", "local");
+  const remote = terminalPreferenceKey("http://100.80.10.20:8787", "remote/t1");
+  const otherHost = terminalPreferenceKey("http://100.80.10.21:8787", "local");
   prefs.setDraft(local, "第一版");
   await entered.promise;
   prefs.setDraft(local, "最终草稿");
@@ -97,8 +94,8 @@ it("migrates old drafts and pins, persists independent session colors and can re
     pinned: ["legacy"],
     appearances: {},
   });
-  const local = terminalPreferenceKey("http://100.90.214.15:8787", "t1");
-  const other = terminalPreferenceKey("http://100.88.1.6:8787", "t1");
+  const local = terminalPreferenceKey("http://100.80.10.20:8787", "t1");
+  const other = terminalPreferenceKey("http://100.80.10.21:8787", "t1");
   prefs.setTheme("system");
   prefs.setAppearance(local, { preset: "blue", foreground: "#f0f0f0" });
   prefs.setAppearance(other, { preset: "green" });

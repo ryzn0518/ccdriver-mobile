@@ -4,6 +4,7 @@ import {
   AppState,
   FlatList,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -23,6 +24,19 @@ import * as Network from "expo-network";
 import * as Clipboard from "expo-clipboard";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { HerdrController } from "./herdr/controller.ts";
+import type { HerdrAgent } from "./herdr/contracts.ts";
+import {
+  WorkspacePreferences,
+  terminalPreferenceKey,
+} from "./herdr/preferences.ts";
+import {
+  StatusBoard,
+  statusTitles,
+  type StatusCounts,
+  type StatusFilter,
+} from "./ui/StatusBoard.tsx";
+import { AgentCard } from "./ui/AgentCard.tsx";
+import { SessionSwitcher } from "./ui/SessionSwitcher.tsx";
 import {
   agentForApp,
   boardSections,
@@ -108,7 +122,20 @@ function Client() {
   );
   const [origin, setOrigin] = useState("");
   const [token, setToken] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [preferences] = useState(
+    () =>
+      new WorkspacePreferences({
+        read: (key) => AsyncStorage.getItem(key),
+        write: (key, value) => AsyncStorage.setItem(key, value),
+      }),
+  );
+  const prefs = useSyncExternalStore(
+    preferences.subscribe,
+    preferences.getSnapshot,
+  );
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [switcher, setSwitcher] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState("");
   const [machine, setMachine] = useState("全部");
   const [tab, setTab] = useState<"agents" | "machines">("agents");
@@ -117,17 +144,72 @@ function Client() {
   const [copied, setCopied] = useState(false);
   const connection = state.connection?.origin;
   const selectedID = state.selected?.terminal_id;
-  const draft = selectedID ? (drafts[selectedID] ?? "") : "";
-  const machines = machinesOf(state.snapshot);
-  const sections = useMemo(
-    () => boardSections(state.snapshot?.agents ?? [], machine, query),
-    [state.snapshot, machine, query],
+  const preferenceKey =
+    selectedID && connection
+      ? terminalPreferenceKey(connection, selectedID)
+      : null;
+  const draft = preferenceKey ? (prefs.drafts[preferenceKey] ?? "") : "";
+  const pinned = useMemo(
+    () =>
+      new Set(
+        (state.snapshot?.agents ?? [])
+          .filter(
+            (agent) =>
+              connection &&
+              prefs.pinned.includes(
+                terminalPreferenceKey(connection, agent.terminal_id),
+              ),
+          )
+          .map((agent) => agent.terminal_id),
+      ),
+    [state.snapshot, connection, prefs.pinned],
   );
+  const machines = machinesOf(state.snapshot);
+  const allSections = useMemo(
+    () => boardSections(state.snapshot?.agents ?? [], machine, query, pinned),
+    [state.snapshot, machine, query, pinned],
+  );
+  const counts: StatusCounts = {
+    blocked: 0,
+    working: 0,
+    done: 0,
+    idle: 0,
+    unknown: 0,
+  };
+  for (const section of allSections)
+    counts[section.status] = section.data.length;
+  const sections =
+    statusFilter === "all"
+      ? allSections
+      : allSections.filter((section) => section.status === statusFilter);
+  const orderedAgents = useMemo(
+    () =>
+      boardSections(state.snapshot?.agents ?? [], "全部", "", pinned).flatMap(
+        (section) => section.data,
+      ),
+    [state.snapshot, pinned],
+  );
+  const selectedIndex = orderedAgents.findIndex(
+    (agent) => agent.terminal_id === selectedID,
+  );
+  const openAgent = (agent: HerdrAgent) => {
+    Keyboard.dismiss();
+    setCopied(false);
+    controller.select(agent);
+    setSwitcher(false);
+  };
+  const togglePin = (agent: HerdrAgent) => {
+    if (connection)
+      preferences.togglePin(
+        terminalPreferenceKey(connection, agent.terminal_id),
+      );
+  };
 
   // Restore the existing app's saved connection from the same Keychain key.
   useEffect(() => {
     void controller.load();
-  }, [controller]);
+    void preferences.load();
+  }, [controller, preferences]);
 
   // Poll only while foregrounded; abort reads on navigation or network changes.
   useEffect(() => {
@@ -182,20 +264,27 @@ function Client() {
     };
   }, [connection, selectedID, controller]);
 
-  const refresh = () => void controller.sync(new AbortController().signal);
+  const refresh = () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    void controller
+      .sync(new AbortController().signal)
+      .finally(() => setRefreshing(false));
+  };
   const send = async () => {
-    if (!selectedID) return;
+    if (!preferenceKey) return;
     const submitted = await controller.send(
       draft,
       new AbortController().signal,
     );
     if (submitted) {
-      setDrafts((current) => ({ ...current, [selectedID]: "" }));
+      preferences.setDraft(preferenceKey, "");
       refresh();
     }
   };
   const selected = state.selected;
   const readyToSend =
+    prefs.ready &&
     selected &&
     selected.agent &&
     ["idle", "done"].includes(selected.agent_status) &&
@@ -267,6 +356,11 @@ function Client() {
           </Text>
         ) : null}
 
+        {prefs.error ? (
+          <Text accessibilityRole="alert" style={styles.error}>
+            {prefs.error}
+          </Text>
+        ) : null}
         {!connection || settings ? (
           <ScrollView
             keyboardShouldPersistTaps="handled"
@@ -347,9 +441,21 @@ function Client() {
         ) : selected ? (
           <>
             <View style={styles.terminalHeader}>
-              <Text numberOfLines={1} style={styles.sessionTitle}>
-                {titleOf(selected)}
-              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="切换会话"
+                disabled={state.busy}
+                onPress={() => setSwitcher(true)}
+                style={styles.switchTitle}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[styles.sessionTitle, { flex: 1 }]}
+                >
+                  {titleOf(selected)}
+                </Text>
+                <Text style={styles.secondary}>切换 ⌄</Text>
+              </Pressable>
               <View style={styles.row}>
                 <Text style={styles.meta}>
                   {machineOf(selected)} ·{" "}
@@ -364,7 +470,38 @@ function Client() {
                   {statusLabels[selected.agent_status]}
                 </Text>
               </View>
-              <View style={styles.tools}>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.tools}
+              >
+                <Button
+                  label="‹ 上一个"
+                  disabled={state.busy || selectedIndex <= 0}
+                  onPress={() => {
+                    const agent = orderedAgents[selectedIndex - 1];
+                    if (agent) openAgent(agent);
+                  }}
+                />
+                <Button
+                  label="下一个 ›"
+                  disabled={
+                    state.busy ||
+                    selectedIndex < 0 ||
+                    selectedIndex >= orderedAgents.length - 1
+                  }
+                  onPress={() => {
+                    const agent = orderedAgents[selectedIndex + 1];
+                    if (agent) openAgent(agent);
+                  }}
+                />
+                <Button
+                  label={
+                    pinned.has(selected.terminal_id) ? "★ 已置顶" : "☆ 置顶"
+                  }
+                  disabled={!prefs.ready}
+                  onPress={() => togglePin(selected)}
+                />
                 <Button
                   label="A−"
                   disabled={fontSize <= 10}
@@ -384,7 +521,7 @@ function Client() {
                     );
                   }}
                 />
-              </View>
+              </ScrollView>
             </View>
             <TerminalOutput
               key={selected.terminal_id}
@@ -423,19 +560,24 @@ function Client() {
               ) : !selected.agent ? (
                 <Text style={styles.hint}>Shell 终端 · 当前可查看输出</Text>
               ) : null}
+              {selected.agent_status === "working" ? (
+                <Text style={styles.hint}>
+                  Working · 可以先写草稿，等待 Agent 空闲后发送。
+                </Text>
+              ) : null}
               <View style={styles.composerRow}>
                 <TextInput
                   accessibilityLabel="给 Agent 的消息"
                   multiline
-                  editable={Boolean(readyToSend)}
+                  editable={
+                    prefs.ready && !state.busy && Boolean(selected.agent)
+                  }
                   value={draft}
                   maxLength={8_000}
-                  onChangeText={(value) =>
-                    setDrafts((current) => ({
-                      ...current,
-                      [selected.terminal_id]: value,
-                    }))
-                  }
+                  onChangeText={(value) => {
+                    if (preferenceKey)
+                      preferences.setDraft(preferenceKey, value);
+                  }}
                   placeholder="给这个 Agent 发消息…"
                   placeholderTextColor={colors.muted}
                   style={[styles.input, styles.draft]}
@@ -457,18 +599,6 @@ function Client() {
                 {state.snapshot?.agents.length ?? 0} 个会话 · {machines.length}{" "}
                 台机器
               </Text>
-              <View style={styles.tabs}>
-                <Button
-                  label="会话"
-                  primary={tab === "agents"}
-                  onPress={() => setTab("agents")}
-                />
-                <Button
-                  label="机器"
-                  primary={tab === "machines"}
-                  onPress={() => setTab("machines")}
-                />
-              </View>
             </View>
             {tab === "machines" ? (
               <FlatList
@@ -483,6 +613,7 @@ function Client() {
                     accessibilityRole="button"
                     onPress={() => {
                       setMachine(item.name);
+                      setStatusFilter("all");
                       setTab("agents");
                     }}
                     style={styles.card}
@@ -517,6 +648,11 @@ function Client() {
               />
             ) : (
               <>
+                <StatusBoard
+                  counts={counts}
+                  value={statusFilter}
+                  onChange={setStatusFilter}
+                />
                 <View style={styles.searchArea}>
                   <TextInput
                     accessibilityLabel="搜索会话"
@@ -548,13 +684,19 @@ function Client() {
                   keyExtractor={(item) => item.terminal_id}
                   contentContainerStyle={styles.list}
                   stickySectionHeadersEnabled={false}
+                  keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="on-drag"
+                  refreshing={refreshing}
+                  onRefresh={refresh}
                   ListEmptyComponent={
                     <Text style={styles.empty}>
-                      {query || machine !== "全部"
-                        ? "没有符合条件的会话。"
-                        : state.phase === "offline"
-                          ? "暂时无法读取会话，请检查 NetBird 连接。"
-                          : "当前没有会话。先在电脑的 Herdr 中打开一个终端。"}
+                      {statusFilter !== "all"
+                        ? `${statusTitles[statusFilter]} · 当前筛选下没有会话，点击“全部”查看其他状态。`
+                        : query || machine !== "全部"
+                          ? "没有符合条件的会话。"
+                          : state.phase === "offline"
+                            ? "暂时无法读取会话，请检查 NetBird 连接。"
+                            : "当前没有会话。先在电脑的 Herdr 中打开一个终端。"}
                     </Text>
                   }
                   renderSectionHeader={({ section }) => (
@@ -566,47 +708,50 @@ function Client() {
                         ]}
                       />
                       <Text style={styles.sectionTitle}>
-                        {statusLabels[section.status]}
+                        {statusTitles[section.status]}
                       </Text>
                       <Text style={styles.meta}>{section.data.length}</Text>
                     </View>
                   )}
                   renderItem={({ item }) => (
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={state.busy}
-                      onPress={() => {
-                        setCopied(false);
-                        controller.select(item);
-                      }}
-                      style={({ pressed }) => [
-                        styles.card,
-                        pressed && styles.pressed,
-                      ]}
-                    >
-                      <View style={styles.row}>
-                        <Text numberOfLines={1} style={styles.cardTitle}>
-                          {titleOf(item)}
-                        </Text>
-                        <Text style={styles.chevron}>›</Text>
-                      </View>
-                      {item.title && item.title !== titleOf(item) ? (
-                        <Text numberOfLines={2} style={styles.secondary}>
-                          {item.title}
-                        </Text>
-                      ) : null}
-                      <Text style={styles.meta}>
-                        {machineOf(item)} ·{" "}
-                        {item.agent ? agentForApp(item.agent) : "Shell"} ·{" "}
-                        {item.pane_id}
-                      </Text>
-                    </Pressable>
+                    <AgentCard
+                      agent={item}
+                      pinned={pinned.has(item.terminal_id)}
+                      disabled={state.busy || !prefs.ready}
+                      onPin={() => togglePin(item)}
+                      onOpen={() => openAgent(item)}
+                    />
                   )}
                 />
               </>
             )}
+            <View style={styles.bottomNav}>
+              <View style={styles.navItem}>
+                <Button
+                  label="工作台"
+                  primary={tab === "agents"}
+                  onPress={() => setTab("agents")}
+                />
+              </View>
+              <View style={styles.navItem}>
+                <Button
+                  label={`机器 · ${machines.length}`}
+                  primary={tab === "machines"}
+                  onPress={() => setTab("machines")}
+                />
+              </View>
+            </View>
           </>
         )}
+        <SessionSwitcher
+          visible={switcher && Boolean(selected) && !settings}
+          agents={state.snapshot?.agents ?? []}
+          pinned={pinned}
+          disabled={state.busy || !prefs.ready}
+          onClose={() => setSwitcher(false)}
+          onSelect={openAgent}
+          onPin={togglePin}
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -699,7 +844,21 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   boardHeading: { paddingHorizontal: 20, paddingTop: 12, gap: 8 },
-  tabs: { flexDirection: "row", gap: 8, paddingVertical: 8 },
+  bottomNav: {
+    flexDirection: "row",
+    gap: 12,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+  },
+  navItem: { flex: 1 },
+  switchTitle: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minHeight: 44,
+  },
   searchArea: { paddingHorizontal: 20, gap: 12 },
   filters: { gap: 8, paddingBottom: 4 },
   list: { paddingHorizontal: 20, paddingBottom: 24 },

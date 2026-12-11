@@ -51,21 +51,28 @@ export function boardSections(
   agents: readonly HerdrAgent[],
   machine: string,
   query: string,
+  pinned: ReadonlySet<string> = new Set(),
 ) {
   const needle = query.trim().toLocaleLowerCase();
   return boardOrder
     .map((status) => ({
       status,
-      data: agents.filter(
-        (agent) =>
-          agent.agent_status === status &&
-          (machine === "全部" || machineOf(agent) === machine) &&
-          (!needle ||
-            [agent.name, agent.title, agent.agent, agent.pane_id]
-              .join(" ")
-              .toLocaleLowerCase()
-              .includes(needle)),
-      ),
+      data: agents
+        .filter(
+          (agent) =>
+            agent.agent_status === status &&
+            (machine === "全部" || machineOf(agent) === machine) &&
+            (!needle ||
+              [agent.name, agent.title, agent.agent, agent.pane_id]
+                .join(" ")
+                .toLocaleLowerCase()
+                .includes(needle)),
+        )
+        .sort(
+          (a, b) =>
+            Number(pinned.has(b.terminal_id)) -
+            Number(pinned.has(a.terminal_id)),
+        ),
     }))
     .filter((section) => section.data.length > 0);
 }

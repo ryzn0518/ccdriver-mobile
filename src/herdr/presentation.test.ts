@@ -35,6 +35,14 @@ it("keeps local and hc machine terminals distinct and sorts by attention", () =>
       section.data.map((item) => item.pane_id),
     ),
   ).toEqual(["other/t1"]);
+  expect(
+    boardSections(
+      [agent("t1", "idle"), agent("remote/t1", "idle")],
+      "全部",
+      "",
+      new Set(["remote/t1"]),
+    )[0]?.data.map((item) => item.pane_id),
+  ).toEqual(["remote/t1", "t1"]);
 });
 
 it("keeps unreachable and empty machines even when they have no terminals", () => {

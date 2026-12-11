@@ -11,7 +11,7 @@ const config: ExpoConfig = {
   updates: { enabled: false },
   ios: {
     bundleIdentifier: "com.diaojunxian.ccdriver.dev",
-    buildNumber: "2",
+    buildNumber: "3",
     supportsTablet: true,
     infoPlist: {
       NSLocalNetworkUsageDescription: "通过 NetBird 连接你的 Herdr。",

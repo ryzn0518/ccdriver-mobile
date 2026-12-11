@@ -1,0 +1,13 @@
+node_modules/
+.expo/
+ios/
+android/
+dist/
+coverage/
+.ccdriver/
+.env
+.env.*
+*.log
+*.ipa
+*.mobileprovision
+.DS_Store

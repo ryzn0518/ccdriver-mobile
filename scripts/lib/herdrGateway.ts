@@ -1,0 +1,324 @@
+// @effect-diagnostics nodeBuiltinImport:off - Standalone Node gateway and its socket integration tests run outside the application Effect runtime.
+import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
+import * as Schema from "effect/Schema";
+import { HerdrAgent, HerdrPrompt } from "../../src/herdr/contracts.ts";
+
+const CoreTerminal = Schema.Struct({
+  address: Schema.String,
+  created_ms: Schema.Number,
+  pid: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  foreground: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ pid: Schema.Number })),
+  ),
+  state: Schema.String,
+  status: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        state: Schema.String,
+        app: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+  name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  title: Schema.optionalKey(Schema.String),
+  labels: Schema.Record(Schema.String, Schema.String),
+});
+const decodeTerminal = Schema.decodeUnknownSync(CoreTerminal);
+const decodeAgents = Schema.decodeUnknownSync(
+  Schema.Struct({
+    terminals: Schema.Array(CoreTerminal),
+    machines: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        state: Schema.String,
+        why: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+);
+const decodeRead = Schema.decodeUnknownSync(
+  Schema.Struct({ text: Schema.String }),
+);
+const decodePrompt = Schema.decodeUnknownSync(HerdrPrompt);
+const decodeSubmitted = Schema.decodeUnknownSync(
+  Schema.Struct({ turn: Schema.Number }),
+);
+const decodeReply = Schema.decodeUnknownSync(
+  Schema.Struct({
+    jsonrpc: Schema.Literal("2.0"),
+    id: Schema.String,
+    result: Schema.optionalKey(Schema.Unknown),
+    error: Schema.optionalKey(
+      Schema.Struct({ code: Schema.Number, message: Schema.String }),
+    ),
+  }),
+);
+
+// @effect-diagnostics-next-line extendsNativeError:off - This standalone Promise API does not use an Effect failure channel.
+class GatewayError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function isHerdrPrivateAddress(host: string) {
+  const parts = host.split(".").map(Number);
+  return (
+    host === "127.0.0.1" ||
+    (NodeNet.isIP(host) === 4 &&
+      parts.length === 4 &&
+      parts.every(
+        (part) => Number.isInteger(part) && part >= 0 && part <= 255,
+      ) &&
+      parts[0] === 100 &&
+      parts[1]! >= 64 &&
+      parts[1]! <= 127)
+  );
+}
+
+function projectTerminal(
+  terminal: typeof CoreTerminal.Type,
+): HerdrAgent | undefined {
+  const status = terminal.status;
+  if (terminal.state !== "live") return;
+  const state = status?.state;
+  return {
+    pane_id: terminal.address,
+    terminal_id: NodeCrypto.createHash("sha256")
+      .update(
+        JSON.stringify([
+          terminal.address,
+          terminal.created_ms,
+          terminal.pid,
+          terminal.foreground?.pid,
+          status?.app,
+        ]),
+      )
+      .digest("hex"),
+    agent: status?.app || null,
+    name: terminal.name ?? terminal.labels.where ?? null,
+    title: terminal.title || null,
+    agent_status:
+      state === "idle" ||
+      state === "working" ||
+      state === "blocked" ||
+      state === "done"
+        ? state
+        : "unknown",
+  };
+}
+
+export function callHerdr(
+  socketPath: string,
+  method: string,
+  params: object,
+  timeoutMs = 10_000,
+) {
+  return new Promise<unknown>((resolve, reject) => {
+    const id = NodeCrypto.randomUUID();
+    const socket = NodeNet.createConnection(socketPath);
+    let buffer = "";
+    const fail = (error: Error) => {
+      socket.destroy();
+      reject(error);
+    };
+    socket.setEncoding("utf8");
+    socket.setTimeout(timeoutMs, () =>
+      fail(new GatewayError(504, "herdr 响应超时，操作结果可能未确认。")),
+    );
+    socket.on("error", () =>
+      fail(new GatewayError(502, "无法连接 herdr，请先在电脑上启动 herdr。")),
+    );
+    socket.on("end", () =>
+      fail(new GatewayError(502, "herdr 连接已关闭，操作结果可能未确认。")),
+    );
+    socket.on("connect", () =>
+      socket.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+      ),
+    );
+    socket.on("data", (chunk: string) => {
+      buffer += chunk;
+      if (Buffer.byteLength(buffer) > 1_048_576) {
+        fail(new GatewayError(502, "herdr 返回内容过大。"));
+        return;
+      }
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      try {
+        const reply = decodeReply(JSON.parse(buffer.slice(0, newline)));
+        if (reply.id !== id) throw new Error("Mismatched response");
+        socket.destroy();
+        if (reply.error) reject(new GatewayError(409, reply.error.message));
+        else resolve(reply.result);
+      } catch {
+        fail(new GatewayError(502, "herdr 返回的数据不兼容。"));
+      }
+    });
+  });
+}
+
+async function readBody(request: NodeHttp.IncomingMessage) {
+  let length = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    const bytes = Buffer.from(chunk);
+    length += bytes.length;
+    if (length > 32_768) throw new GatewayError(413, "消息过长。");
+    chunks.push(bytes);
+  }
+  try {
+    return decodePrompt(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+  } catch {
+    throw new GatewayError(400, "请求格式不正确。");
+  }
+}
+
+export function createHerdrGateway(options: {
+  socketPath: string;
+  token: string;
+}) {
+  if (options.token.length < 32)
+    throw new Error("访问令牌至少需要 32 个字符。");
+  const expected = Buffer.from(`Bearer ${options.token}`);
+  const gatewayID = NodeCrypto.randomUUID();
+  const operations = new Map<
+    string,
+    { payload: string; result: Promise<{ submitted: boolean }> }
+  >();
+  const snapshot = async () => {
+    const result = decodeAgents(
+      await callHerdr(options.socketPath, "terminal.list", {}),
+    );
+    return {
+      machines: result.machines.map((machine) => ({
+        ...machine,
+        why: machine.why ?? null,
+      })),
+      agents: result.terminals.flatMap((terminal) => {
+        const agent = projectTerminal(terminal);
+        return agent ? [agent] : [];
+      }),
+    };
+  };
+  const findAgent = async (pane: string, terminal: string) => {
+    const agent = projectTerminal(
+      decodeTerminal(
+        await callHerdr(options.socketPath, "terminal.get", { terminal: pane }),
+      ),
+    );
+    if (!agent || agent.terminal_id !== terminal) {
+      throw new GatewayError(409, "这个 Agent 已变化，请重新选择。");
+    }
+    return agent;
+  };
+  return NodeHttp.createServer(async (request, response) => {
+    const send = (status: number, value: object) => {
+      response.writeHead(status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.end(JSON.stringify(value));
+    };
+    try {
+      const authorization = Buffer.from(request.headers.authorization ?? "");
+      if (
+        authorization.length !== expected.length ||
+        !NodeCrypto.timingSafeEqual(authorization, expected)
+      ) {
+        throw new GatewayError(401, "访问令牌不正确。");
+      }
+      const url = new URL(request.url ?? "/", "http://localhost");
+      if (request.method === "GET" && url.pathname === "/api/herdr/agents") {
+        send(200, {
+          protocol: "t3-herdr-v1",
+          gateway_id: gatewayID,
+          ...(await snapshot()),
+        });
+      } else if (
+        request.method === "GET" &&
+        url.pathname === "/api/herdr/output"
+      ) {
+        const pane = url.searchParams.get("pane_id") ?? "";
+        await findAgent(pane, url.searchParams.get("terminal_id") ?? "");
+        const result = decodeRead(
+          await callHerdr(options.socketPath, "terminal.read", {
+            terminal: pane,
+            lines: 0,
+          }),
+        );
+        send(200, { text: result.text });
+      } else if (
+        request.method === "POST" &&
+        url.pathname === "/api/herdr/prompt"
+      ) {
+        const body = await readBody(request);
+        if (body.gateway_id !== gatewayID)
+          throw new GatewayError(409, "网关已重启，请重新同步后核对输出。");
+        if (
+          !body.text.trim() ||
+          body.text.length > 8_000 ||
+          !/^[\w:-]{1,100}$/.test(body.request_id)
+        ) {
+          throw new GatewayError(400, "消息或请求编号不正确。");
+        }
+        const payload = JSON.stringify(body);
+        const existing = operations.get(body.request_id);
+        if (existing && existing.payload !== payload)
+          throw new GatewayError(409, "请求编号已用于另一条消息。");
+        let operation = existing;
+        if (!operation) {
+          if (operations.size >= 1_000)
+            throw new GatewayError(
+              503,
+              "本次网关已达到发送上限，请重启后重新连接。",
+            );
+          // Keep failed submissions too: a lost socket reply must never replay terminal input.
+          const result = (async () => {
+            const agent = await findAgent(body.pane_id, body.terminal_id);
+            if (
+              agent.agent_status !== "idle" &&
+              agent.agent_status !== "done"
+            ) {
+              throw new GatewayError(
+                409,
+                "Agent 尚未就绪，请在电脑端处理当前操作。",
+              );
+            }
+            decodeSubmitted(
+              await callHerdr(
+                options.socketPath,
+                "terminal.send",
+                {
+                  terminal: body.pane_id,
+                  text: body.text,
+                  // Core 0.1.22 has no "done" condition; blocked input is still rejected by Core.
+                  ...(agent.agent_status === "idle" ? { if: "idle" } : {}),
+                },
+                75_000,
+              ),
+            );
+            return { submitted: true };
+          })();
+          operation = { payload, result };
+          operations.set(body.request_id, operation);
+        }
+        send(200, await operation.result);
+      } else {
+        throw new GatewayError(404, "接口不存在。");
+      }
+    } catch (error) {
+      send(error instanceof GatewayError ? error.status : 502, {
+        error:
+          error instanceof GatewayError
+            ? error.message
+            : "herdr 返回的数据不兼容。",
+      });
+    }
+  });
+}

@@ -1,0 +1,755 @@
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  Alert,
+  AppState,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  SectionList,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  type TextInputProps,
+} from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { fetch as nativeFetch } from "expo/fetch";
+import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
+import * as Network from "expo-network";
+import * as Clipboard from "expo-clipboard";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { HerdrController } from "./herdr/controller.ts";
+import {
+  agentForApp,
+  boardSections,
+  machineOf,
+  machinesOf,
+  titleOf,
+} from "./herdr/presentation.ts";
+import { TerminalOutput } from "./ui/TerminalOutput.tsx";
+import { colors, statusLabels } from "./ui/theme.ts";
+
+function makeController() {
+  return new HerdrController({
+    fetch: nativeFetch,
+    newID: () => Crypto.randomUUID(),
+    secrets: {
+      read: (key) => SecureStore.getItemAsync(key),
+      write: (key, value) =>
+        SecureStore.setItemAsync(key, value, {
+          keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+        }),
+      remove: (key) => SecureStore.deleteItemAsync(key),
+    },
+    data: {
+      read: (key) => AsyncStorage.getItem(key),
+      write: (key, value) => AsyncStorage.setItem(key, value),
+      remove: (key) => AsyncStorage.removeItem(key),
+    },
+  });
+}
+
+function Button({
+  label,
+  onPress,
+  disabled = false,
+  primary = false,
+}: {
+  label: string;
+  onPress(): void;
+  disabled?: boolean;
+  primary?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.button,
+        primary && styles.primaryButton,
+        disabled && styles.disabled,
+        pressed && styles.pressed,
+      ]}
+    >
+      <Text style={[styles.buttonText, primary && styles.primaryText]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function Field({ label, ...props }: TextInputProps & { label: string }) {
+  return (
+    <View style={styles.field}>
+      <Text style={styles.secondary}>{label}</Text>
+      <TextInput
+        {...props}
+        accessibilityLabel={label}
+        autoCorrect={false}
+        autoCapitalize="none"
+        placeholderTextColor={colors.muted}
+        style={styles.input}
+      />
+    </View>
+  );
+}
+
+function Client() {
+  const [controller] = useState(makeController);
+  const state = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+  );
+  const [origin, setOrigin] = useState("");
+  const [token, setToken] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [query, setQuery] = useState("");
+  const [machine, setMachine] = useState("全部");
+  const [tab, setTab] = useState<"agents" | "machines">("agents");
+  const [fontSize, setFontSize] = useState(13);
+  const [settings, setSettings] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const connection = state.connection?.origin;
+  const selectedID = state.selected?.terminal_id;
+  const draft = selectedID ? (drafts[selectedID] ?? "") : "";
+  const machines = machinesOf(state.snapshot);
+  const sections = useMemo(
+    () => boardSections(state.snapshot?.agents ?? [], machine, query),
+    [state.snapshot, machine, query],
+  );
+
+  // Restore the existing app's saved connection from the same Keychain key.
+  useEffect(() => {
+    void controller.load();
+  }, [controller]);
+
+  // Poll only while foregrounded; abort reads on navigation or network changes.
+  useEffect(() => {
+    if (!connection) return;
+    let disposed = false;
+    let request: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let generation = 0;
+    const pause = () => {
+      ++generation;
+      request?.abort();
+      clearTimeout(timer);
+    };
+    const tick = async (current: number) => {
+      if (
+        disposed ||
+        current !== generation ||
+        AppState.currentState !== "active"
+      )
+        return;
+      request = new AbortController();
+      await controller.sync(request.signal);
+      if (
+        !disposed &&
+        current === generation &&
+        AppState.currentState === "active"
+      ) {
+        timer = setTimeout(
+          () => void tick(current),
+          controller.getSnapshot().phase === "offline"
+            ? 10_000
+            : selectedID
+              ? 2_000
+              : 5_000,
+        );
+      }
+    };
+    const wake = () => {
+      pause();
+      void tick(generation);
+    };
+    const appState = AppState.addEventListener("change", (value) =>
+      value === "active" ? wake() : pause(),
+    );
+    const network = Network.addNetworkStateListener(wake);
+    wake();
+    return () => {
+      disposed = true;
+      pause();
+      appState.remove();
+      network.remove();
+    };
+  }, [connection, selectedID, controller]);
+
+  const refresh = () => void controller.sync(new AbortController().signal);
+  const send = async () => {
+    if (!selectedID) return;
+    const submitted = await controller.send(
+      draft,
+      new AbortController().signal,
+    );
+    if (submitted) {
+      setDrafts((current) => ({ ...current, [selectedID]: "" }));
+      refresh();
+    }
+  };
+  const selected = state.selected;
+  const readyToSend =
+    selected &&
+    selected.agent &&
+    ["idle", "done"].includes(selected.agent_status) &&
+    state.phase === "ready" &&
+    !state.pending &&
+    !state.busy;
+
+  return (
+    <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
+      <StatusBar barStyle="light-content" />
+      <KeyboardAvoidingView
+        style={styles.fill}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <View style={styles.header}>
+          {selected ? (
+            <Button
+              label="‹ 会话"
+              disabled={state.busy}
+              onPress={() => {
+                controller.select(null);
+                setCopied(false);
+              }}
+            />
+          ) : (
+            <Text style={styles.brand}>
+              ccdriver<Text style={styles.brandDot}> /</Text>
+            </Text>
+          )}
+          <Button
+            label={settings ? "返回" : "连接设置"}
+            onPress={() => setSettings(!settings)}
+            disabled={state.busy}
+          />
+        </View>
+        <View style={styles.connectionLine}>
+          <View
+            style={[
+              styles.dot,
+              {
+                backgroundColor:
+                  state.phase === "ready" ? colors.done : colors.blocked,
+              },
+            ]}
+          />
+          <Text style={styles.meta}>
+            {state.phase === "loading"
+              ? "正在读取连接"
+              : connection
+                ? state.phase === "offline"
+                  ? "离线 · 保留上次输出"
+                  : "NetBird · 已连接"
+                : "连接你的 Herdr"}
+          </Text>
+          {connection ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={refresh}
+              disabled={state.busy}
+              style={styles.refresh}
+            >
+              <Text style={styles.secondary}>刷新</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        {state.error ? (
+          <Text accessibilityRole="alert" style={styles.error}>
+            {state.error}
+          </Text>
+        ) : null}
+
+        {!connection || settings ? (
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.form}
+          >
+            <Text style={styles.heading}>你的 Herdr，随身带着。</Text>
+            <Text style={styles.secondary}>
+              沿用当前 NetBird 连接，填写原来的服务器地址和访问令牌。
+            </Text>
+            {connection ? (
+              <>
+                <Text selectable style={styles.address}>
+                  {connection}
+                </Text>
+                <Text style={styles.secondary}>
+                  已保存访问令牌，打开 App 会自动连接。
+                </Text>
+                <Button
+                  label="移除连接"
+                  disabled={state.busy}
+                  onPress={() =>
+                    Alert.alert(
+                      "移除连接？",
+                      "只移除本机保存的信息，不会关闭 Herdr 中的会话。",
+                      [
+                        { text: "取消", style: "cancel" },
+                        {
+                          text: "移除",
+                          style: "destructive",
+                          onPress: () => {
+                            void controller.disconnect();
+                            setSettings(false);
+                          },
+                        },
+                      ],
+                    )
+                  }
+                />
+              </>
+            ) : (
+              <>
+                <Field
+                  label="服务器地址"
+                  value={origin}
+                  onChangeText={setOrigin}
+                  placeholder="http://100.x.x.x:8787"
+                  keyboardType="url"
+                />
+                <Field
+                  label="访问令牌"
+                  value={token}
+                  onChangeText={setToken}
+                  secureTextEntry
+                  placeholder="原来的访问令牌"
+                />
+                <Button
+                  label={state.busy ? "正在连接…" : "连接 Herdr"}
+                  primary
+                  disabled={state.busy || !origin.trim() || !token.trim()}
+                  onPress={() => {
+                    void controller
+                      .connect(origin, token, new AbortController().signal)
+                      .then(() => {
+                        if (controller.getSnapshot().connection) {
+                          setToken("");
+                          controller.select(null);
+                          setSettings(false);
+                        }
+                      });
+                  }}
+                />
+              </>
+            )}
+            <Text style={styles.meta}>
+              通信使用现有的地址和令牌；无需新增配对步骤。
+            </Text>
+          </ScrollView>
+        ) : selected ? (
+          <>
+            <View style={styles.terminalHeader}>
+              <Text numberOfLines={1} style={styles.sessionTitle}>
+                {titleOf(selected)}
+              </Text>
+              <View style={styles.row}>
+                <Text style={styles.meta}>
+                  {machineOf(selected)} ·{" "}
+                  {selected.agent ? agentForApp(selected.agent) : "Shell"}
+                </Text>
+                <Text
+                  style={[
+                    styles.status,
+                    { color: colors[selected.agent_status] },
+                  ]}
+                >
+                  {statusLabels[selected.agent_status]}
+                </Text>
+              </View>
+              <View style={styles.tools}>
+                <Button
+                  label="A−"
+                  disabled={fontSize <= 10}
+                  onPress={() => setFontSize((size) => size - 1)}
+                />
+                <Button
+                  label="A＋"
+                  disabled={fontSize >= 22}
+                  onPress={() => setFontSize((size) => size + 1)}
+                />
+                <Button
+                  label={copied ? "已复制" : "复制输出"}
+                  disabled={!state.output}
+                  onPress={() => {
+                    void Clipboard.setStringAsync(state.output).then(() =>
+                      setCopied(true),
+                    );
+                  }}
+                />
+              </View>
+            </View>
+            <TerminalOutput
+              key={selected.terminal_id}
+              text={state.output}
+              fontSize={fontSize}
+            />
+            <View style={styles.composer}>
+              {state.pending ? (
+                <View style={styles.pending}>
+                  <Text style={styles.secondary}>
+                    上次发送结果未确认。请先核对输出，App 不会自动重发。
+                  </Text>
+                  <Button
+                    label="已核对输出"
+                    disabled={state.busy}
+                    onPress={() =>
+                      Alert.alert(
+                        "已核对发送结果？",
+                        "确认后可继续发送，不会重发上条消息。",
+                        [
+                          { text: "取消", style: "cancel" },
+                          {
+                            text: "确认",
+                            onPress: () => void controller.acknowledge(),
+                          },
+                        ],
+                      )
+                    }
+                  />
+                </View>
+              ) : null}
+              {selected.agent_status === "blocked" ? (
+                <Text style={styles.hint}>
+                  当前有审批或选择，请在电脑端处理后继续。
+                </Text>
+              ) : !selected.agent ? (
+                <Text style={styles.hint}>Shell 终端 · 当前可查看输出</Text>
+              ) : null}
+              <View style={styles.composerRow}>
+                <TextInput
+                  accessibilityLabel="给 Agent 的消息"
+                  multiline
+                  editable={Boolean(readyToSend)}
+                  value={draft}
+                  maxLength={8_000}
+                  onChangeText={(value) =>
+                    setDrafts((current) => ({
+                      ...current,
+                      [selected.terminal_id]: value,
+                    }))
+                  }
+                  placeholder="给这个 Agent 发消息…"
+                  placeholderTextColor={colors.muted}
+                  style={[styles.input, styles.draft]}
+                />
+                <Button
+                  label={state.busy ? "发送中" : "发送 ↑"}
+                  primary
+                  disabled={!readyToSend || !draft.trim()}
+                  onPress={() => void send()}
+                />
+              </View>
+            </View>
+          </>
+        ) : (
+          <>
+            <View style={styles.boardHeading}>
+              <Text style={styles.heading}>工作台</Text>
+              <Text style={styles.secondary}>
+                {state.snapshot?.agents.length ?? 0} 个会话 · {machines.length}{" "}
+                台机器
+              </Text>
+              <View style={styles.tabs}>
+                <Button
+                  label="会话"
+                  primary={tab === "agents"}
+                  onPress={() => setTab("agents")}
+                />
+                <Button
+                  label="机器"
+                  primary={tab === "machines"}
+                  onPress={() => setTab("machines")}
+                />
+              </View>
+            </View>
+            {tab === "machines" ? (
+              <FlatList
+                data={machines}
+                keyExtractor={(item) => item.name}
+                contentContainerStyle={styles.list}
+                ListEmptyComponent={
+                  <Text style={styles.empty}>同步后显示机器状态。</Text>
+                }
+                renderItem={({ item }) => (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setMachine(item.name);
+                      setTab("agents");
+                    }}
+                    style={styles.card}
+                  >
+                    <View style={styles.row}>
+                      <Text style={styles.cardTitle}>{item.name}</Text>
+                      <Text
+                        style={[
+                          styles.status,
+                          {
+                            color:
+                              item.state === "connected"
+                                ? colors.done
+                                : colors.blocked,
+                          },
+                        ]}
+                      >
+                        {item.state === "connected" ? "已连接" : item.state}
+                      </Text>
+                    </View>
+                    <Text style={styles.meta}>
+                      {state.snapshot?.agents.filter(
+                        (agent) => machineOf(agent) === item.name,
+                      ).length ?? 0}{" "}
+                      个会话
+                    </Text>
+                    {item.why ? (
+                      <Text style={styles.secondary}>{item.why}</Text>
+                    ) : null}
+                  </Pressable>
+                )}
+              />
+            ) : (
+              <>
+                <View style={styles.searchArea}>
+                  <TextInput
+                    accessibilityLabel="搜索会话"
+                    value={query}
+                    onChangeText={setQuery}
+                    placeholder="搜索项目、Agent 或机器"
+                    placeholderTextColor={colors.muted}
+                    style={styles.input}
+                  />
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={styles.filters}
+                  >
+                    {["全部", ...machines.map((item) => item.name)].map(
+                      (name) => (
+                        <Button
+                          key={name}
+                          label={name}
+                          primary={machine === name}
+                          onPress={() => setMachine(name)}
+                        />
+                      ),
+                    )}
+                  </ScrollView>
+                </View>
+                <SectionList
+                  sections={sections}
+                  keyExtractor={(item) => item.terminal_id}
+                  contentContainerStyle={styles.list}
+                  stickySectionHeadersEnabled={false}
+                  ListEmptyComponent={
+                    <Text style={styles.empty}>
+                      {query || machine !== "全部"
+                        ? "没有符合条件的会话。"
+                        : state.phase === "offline"
+                          ? "暂时无法读取会话，请检查 NetBird 连接。"
+                          : "当前没有会话。先在电脑的 Herdr 中打开一个终端。"}
+                    </Text>
+                  }
+                  renderSectionHeader={({ section }) => (
+                    <View style={styles.sectionHeader}>
+                      <View
+                        style={[
+                          styles.dot,
+                          { backgroundColor: colors[section.status] },
+                        ]}
+                      />
+                      <Text style={styles.sectionTitle}>
+                        {statusLabels[section.status]}
+                      </Text>
+                      <Text style={styles.meta}>{section.data.length}</Text>
+                    </View>
+                  )}
+                  renderItem={({ item }) => (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={state.busy}
+                      onPress={() => {
+                        setCopied(false);
+                        controller.select(item);
+                      }}
+                      style={({ pressed }) => [
+                        styles.card,
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.row}>
+                        <Text numberOfLines={1} style={styles.cardTitle}>
+                          {titleOf(item)}
+                        </Text>
+                        <Text style={styles.chevron}>›</Text>
+                      </View>
+                      {item.title && item.title !== titleOf(item) ? (
+                        <Text numberOfLines={2} style={styles.secondary}>
+                          {item.title}
+                        </Text>
+                      ) : null}
+                      <Text style={styles.meta}>
+                        {machineOf(item)} ·{" "}
+                        {item.agent ? agentForApp(item.agent) : "Shell"} ·{" "}
+                        {item.pane_id}
+                      </Text>
+                    </Pressable>
+                  )}
+                />
+              </>
+            )}
+          </>
+        )}
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <Client />
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  safe: { flex: 1, backgroundColor: colors.screen },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  brand: {
+    fontSize: 22,
+    fontWeight: "700",
+    color: colors.ink,
+    letterSpacing: -0.5,
+  },
+  brandDot: { color: colors.accent },
+  connectionLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingBottom: 8,
+  },
+  dot: { width: 6, height: 6, borderRadius: 3 },
+  refresh: {
+    marginLeft: "auto",
+    padding: 12,
+    minHeight: 44,
+    justifyContent: "center",
+  },
+  heading: {
+    fontSize: 28,
+    fontWeight: "600",
+    color: colors.ink,
+    letterSpacing: -0.7,
+  },
+  secondary: { color: colors.secondary, fontSize: 14, lineHeight: 21 },
+  meta: { color: colors.muted, fontSize: 12, lineHeight: 18 },
+  error: {
+    color: colors.blocked,
+    backgroundColor: colors.panel,
+    padding: 16,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  form: { padding: 20, gap: 24 },
+  field: { gap: 8 },
+  input: {
+    minHeight: 48,
+    backgroundColor: colors.input,
+    borderRadius: 8,
+    padding: 12,
+    fontSize: 16,
+    color: colors.ink,
+  },
+  address: { fontFamily: "Menlo", color: colors.accent, fontSize: 14 },
+  button: {
+    minHeight: 44,
+    minWidth: 44,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
+    backgroundColor: colors.panel,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  buttonText: { fontSize: 14, fontWeight: "500", color: colors.secondary },
+  primaryButton: { backgroundColor: colors.accent },
+  primaryText: { color: colors.screen, fontWeight: "600" },
+  disabled: { opacity: 0.35 },
+  pressed: { opacity: 0.65 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  boardHeading: { paddingHorizontal: 20, paddingTop: 12, gap: 8 },
+  tabs: { flexDirection: "row", gap: 8, paddingVertical: 8 },
+  searchArea: { paddingHorizontal: 20, gap: 12 },
+  filters: { gap: 8, paddingBottom: 4 },
+  list: { paddingHorizontal: 20, paddingBottom: 24 },
+  sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingTop: 24,
+    paddingBottom: 12,
+  },
+  sectionTitle: { fontSize: 14, fontWeight: "600", color: colors.secondary },
+  card: {
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+    paddingVertical: 16,
+  },
+  cardTitle: {
+    fontSize: 17,
+    lineHeight: 24,
+    fontWeight: "600",
+    color: colors.ink,
+    flex: 1,
+  },
+  chevron: { fontSize: 22, color: colors.muted },
+  status: { fontSize: 12, fontWeight: "500" },
+  empty: {
+    paddingVertical: 40,
+    fontSize: 14,
+    lineHeight: 24,
+    color: colors.secondary,
+  },
+  terminalHeader: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 12,
+    gap: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  sessionTitle: { fontSize: 18, fontWeight: "600", color: colors.ink },
+  tools: { flexDirection: "row", gap: 8 },
+  composer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+    padding: 12,
+    gap: 12,
+  },
+  composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+  draft: { flex: 1, maxHeight: 144, paddingTop: 12, textAlignVertical: "top" },
+  hint: { fontSize: 12, color: colors.muted },
+  pending: { gap: 8 },
+});

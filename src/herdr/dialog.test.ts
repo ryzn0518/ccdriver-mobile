@@ -22,6 +22,15 @@ describe("touch dialog adapter, using Collie captures", () => {
     expect(codexAsk.family).toBe("select");
     expect(codexAsk.options[0]?.keys).toEqual(["1"]);
     expect(readDialog("codex", fixture("codex--ask-notes-focused"))).toBeNull();
+    const plan = readDialog("claude-code", fixture("claude--plan-approval"))!;
+    expect(plan.family).toBe("plan");
+    expect(plan.options.map((o) => o.keys)).toEqual([["1"], ["2"], ["3"]]);
+    expect(
+      readDialog(
+        "claude-code",
+        fixture("claude--plan-approval--feedback-focused"),
+      ),
+    ).toBeNull();
     const ask = readDialog("claude-code", fixture("claude--select-menu"))!;
     expect(ask.options.map((o) => o.keys)).toEqual([
       ["1", "enter"],
@@ -45,6 +54,9 @@ describe("touch dialog adapter, using Collie captures", () => {
       readDialog("codex", fixture("codex--approval-exec") + "\nnew output"),
     ).toBeNull();
     expect(readDialog(null, fixture("codex--approval-exec"))).toBeNull();
+    expect(
+      readDialog("claude-code", fixture("claude-lab--draft-adversarial--w120")),
+    ).toBeNull();
     const focused = fixture("claude--select-menu")
       .replace(/\x1b\[[0-9;]*m/g, "")
       .replace("❯ 1. Red", "  1. Red")

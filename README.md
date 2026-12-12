@@ -13,7 +13,7 @@
 ## 可以做什么
 
 - **看进度**：Needs you、Working、Done、Idle 四个状态入口，快速找到需要处理的会话。
-- **看内容**：读取终端当前屏幕，调整字号、复制输出、跟随最新内容。
+- **看内容**：按手机宽度阅读终端，查看滚动历史，也可保留原始排版或进入专注阅读。
 - **直接操作**：给 Agent 发消息；已识别的授权和单选题可直接点选，其他提示可用终端按键处理。
 - **切换会话**：按机器或关键词筛选、置顶会话，并保留每个会话的输入草稿。
 - **查看远程任务**：显示这台 Herdr 已通过 `hc machine` 接入的远程会话。
@@ -23,13 +23,15 @@
 
 ```mermaid
 flowchart LR
-  Phone[手机 App] <-->|NetBird · HTTP + 访问令牌| Service[电脑端服务 :8787]
-  Service <--> Core[已有的 Herdr Core]
+  Phone[手机 App] <-->|NetBird · HTTP + 访问令牌| Service[CCDriver 网关 :8787]
+  Service <-->|本机 Unix socket| Core[已有的 Herdr Core]
   Core <--> Local[本机会话]
   Core <--> Remote[hc machine 远程会话]
 ```
 
-电脑端服务和本仓库一起提供，负责把手机的操作交给已有的 Herdr。Agent 继续在电脑或远程机器上运行。手机只需保存一次服务器地址与访问令牌，日常使用时保持 NetBird 连接。
+**手机使用期间，Mac 需要保持唤醒，NetBird、Herdr Core 和 CCDriver 网关都要在线。** 本仓库提供的[网关](scripts/herdr-gateway.ts)就是下文的“电脑端服务”。它在 Mac 的 NetBird 地址上接收手机请求，校验访问令牌，再通过本机 Unix socket 读取会话或提交操作。
+
+如果 NetBird 里能看到 Mac，但 App 提示 `fetch failed`，先检查网关是否仍在监听原来的地址和端口。网关退出后，Herdr 里的任务仍会继续。按[安装指南](docs/install.md#2-启动电脑端服务)恢复原服务时，沿用原令牌文件即可。详见[连接故障排查](docs/install.md#故障排查)。
 
 ## 为什么这样设计
 
@@ -113,13 +115,13 @@ NetBird 管理后台地址、组织登录方式、设备域名、设备名称和
 | 你的情况                       | 下一步                                                                 |
 | ------------------------------ | ---------------------------------------------------------------------- |
 | 第一次安装                     | 按[安装指南](docs/install.md)准备电脑、安装 iPhone App，再填写连接信息 |
-| 电脑服务和 App 已经装好        | 手机连接 NetBird，打开 App，从 Needs you 或会话列表开始                |
+| 电脑服务和 App 已经装好        | 确认 Mac 上的网关和 Herdr 正在运行，手机连接 NetBird 后打开 App        |
 | 想了解实际操作                 | 阅读[产品介绍与使用](docs/introduction.md)                             |
 | 能连接但看不到会话，或一直超时 | 查看[故障排查](docs/install.md#故障排查)                               |
 
 **当前安装方式**：iPhone 通过 Xcode 从源码安装，已完成真机验证；目前没有提供 App Store / TestFlight 下载入口。Android 有工程配置，尚未完成安装与使用验证。本指南以 Mac + iPhone 为准。
 
-**当前显示范围**：终端当前屏幕，不是完整聊天历史。授权按钮目前覆盖已识别的 Codex、Claude 提示；复杂多选、分步表单等仍使用终端按键。App 当前手动填写地址，不会自动发现服务器或扫码配对。
+**当前显示范围**：打开会话后显示实时屏幕，向上滚动可连续回看最多 1000 行终端历史，实际范围取决于 Herdr Core 的保留内容。回看时仍接收新输出，回到底部后恢复操作。授权按钮目前覆盖已识别的 Codex、Claude 提示。复杂多选、分步表单等仍使用终端按键。App 当前手动填写地址，不会自动发现服务器或扫码配对。
 
 ## 开发
 
@@ -143,5 +145,5 @@ iOS 原生模块保持源码编译。当前 ExpoModulesCore / ExpoModulesJSI 的
 本项目采用 [MIT 许可](LICENSE)。
 
 - 通信客户端、控制器与电脑端服务从原 T3 Code 工作区的 Herdr 功能拆出，保留 [T3 Code MIT 许可](licenses/t3code-MIT.txt)。运行本项目不需要 T3 Code 工作区。
-- 授权、单选解析、相应终端捕获样本以及 ANSI 解析直接复用 [AltanS/collie](https://github.com/AltanS/collie) 的 `d7d7ca2`，保留 [Collie MIT 许可](licenses/collie-MIT.txt)。仅提取所需纯函数和类型，界面适配为 React Native；Claude 计划确认分类暂未接入，溢出行规则使用该版本的 Claude 配置。
+- 授权、单选解析、相应终端捕获样本以及 ANSI 解析直接复用 [AltanS/collie](https://github.com/AltanS/collie) 的 `d7d7ca2`，保留 [Collie MIT 许可](licenses/collie-MIT.txt)。按需提取纯函数、类型和 Claude 配置，界面适配为 React Native。
 - 状态分组、触屏回答卡片、会话切换和终端交互参考 [tuan3w/herdr-mobile](https://github.com/tuan3w/herdr-mobile)，没有复制其 GPL Dart 代码。

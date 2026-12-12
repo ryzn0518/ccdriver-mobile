@@ -16,13 +16,18 @@ import {
   View,
   type TextInputProps,
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { fetch as nativeFetch } from "expo/fetch";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import * as Network from "expo-network";
 import * as Clipboard from "expo-clipboard";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { nextHistorySize } from "./herdr/scrollback.ts";
 import { HerdrController } from "./herdr/controller.ts";
 import type { HerdrAgent, HerdrKey } from "./herdr/contracts.ts";
 import {
@@ -46,6 +51,8 @@ import {
 } from "./herdr/presentation.ts";
 import { AnswerDock } from "./ui/AnswerDock.tsx";
 import { TerminalControls } from "./ui/TerminalControls.tsx";
+import { SessionHeader } from "./ui/SessionHeader.tsx";
+import { SessionMenu } from "./ui/SessionMenu.tsx";
 import { TerminalOutput } from "./ui/TerminalOutput.tsx";
 import { statusLabels } from "./ui/theme.ts";
 import { AppThemeProvider, themedStyles } from "./ui/AppTheme.tsx";
@@ -125,6 +132,7 @@ function Field({ label, ...props }: TextInputProps & { label: string }) {
 
 function Client({ preferences }: { preferences: WorkspacePreferences }) {
   const { colors, scheme, styles } = useStyles();
+  const insets = useSafeAreaInsets();
   const [controller] = useState(makeController);
   const state = useSyncExternalStore(
     controller.subscribe,
@@ -139,7 +147,6 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [switcher, setSwitcher] = useState(false);
   const [manualTerminal, setManualTerminal] = useState<string | null>(null);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState("");
   const [machine, setMachine] = useState("全部");
@@ -148,6 +155,10 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
   const [settings, setSettings] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [sessionMenu, setSessionMenu] = useState(false);
+  const [wrapOutput, setWrapOutput] = useState(true);
+  const [focused, setFocused] = useState(false);
+  const [extraKeys, setExtraKeys] = useState(false);
   const connection = state.connection?.origin;
   const selectedID = state.selected?.terminal_id;
   const preferenceKey =
@@ -208,6 +219,8 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     controller.select(agent);
     setSwitcher(false);
     setPaletteOpen(false);
+    setSessionMenu(false);
+    setExtraKeys(false);
   };
   const togglePin = (agent: HerdrAgent) => {
     if (connection)
@@ -221,23 +234,7 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     void controller.load();
   }, [controller, preferences]);
 
-  // Keep terminal controls visible when the software keyboard reduces the viewport.
-  useEffect(() => {
-    const show = Keyboard.addListener(
-      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
-      () => setKeyboardOpen(true),
-    );
-    const hide = Keyboard.addListener(
-      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
-      () => setKeyboardOpen(false),
-    );
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
-
-  // Poll only while foregrounded; abort reads on navigation or network changes.
+  // Poll only while foregrounded. Cancel reads on navigation and network changes.
   useEffect(() => {
     if (!connection) return;
     let disposed = false;
@@ -323,9 +320,13 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
     !state.pending &&
     !state.busy &&
     state.inputReady &&
-    supportsInput;
+    supportsInput &&
+    state.history === null &&
+    !state.loadingHistory;
   const readyToSend =
     prefs.ready &&
+    state.history === null &&
+    !state.loadingHistory &&
     selected &&
     (useTerminalInput
       ? controlsReady
@@ -362,13 +363,53 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
       });
     refresh();
   };
+  const isHistory = state.history !== null;
+  const canSwitchInput = Boolean(
+    selected?.agent && !["blocked", "unknown"].includes(selected.agent_status),
+  );
+  const supportsHistory = state.snapshot?.capabilities?.includes(
+    "terminal-history-v1",
+  );
+  const prefetch = Boolean(
+    selectedID && supportsHistory && state.output && !isHistory,
+  );
+  useEffect(() => {
+    if (!prefetch) return;
+    const request = new AbortController();
+    void controller.prefetchHistory(request.signal);
+    return () => request.abort();
+  }, [controller, selectedID, prefetch]);
+  const nextPage = supportsHistory
+    ? nextHistorySize(isHistory ? state.historyLines : state.context ? 200 : 0)
+    : null;
+  const loadHistory = () => {
+    Keyboard.dismiss();
+    if (nextPage)
+      void controller.readHistory(nextPage, new AbortController().signal);
+  };
+  const returnLive = () => {
+    controller.returnToLive();
+    refresh();
+  };
   const pressKey = (key: HerdrKey) => {
     Keyboard.dismiss();
     void controller.keys([key], new AbortController().signal).then(refresh);
   };
 
   return (
-    <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
+    <SafeAreaView
+      style={[
+        styles.safe,
+        selected && !settings && { backgroundColor: colors.sessionBar },
+      ]}
+      edges={["top", "bottom", "left", "right"]}
+    >
+      {selected && !settings && !isHistory && !focused ? (
+        <View
+          pointerEvents="none"
+          style={[styles.dockInset, { height: insets.bottom }]}
+        />
+      ) : null}
       <StatusBar
         barStyle={scheme === "dark" ? "light-content" : "dark-content"}
       />
@@ -376,55 +417,78 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
         style={styles.fill}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View style={styles.header}>
-          {selected ? (
-            <Button
-              label="‹ 会话"
-              disabled={state.busy}
-              onPress={() => {
-                controller.select(null);
-                setCopied(false);
-              }}
-            />
-          ) : (
-            <Text style={styles.brand}>ccdriver-mobile</Text>
-          )}
-          <Button
-            label={settings ? "返回" : "设置"}
-            onPress={() => setSettings(!settings)}
-            disabled={state.busy}
+        {selected && !settings ? (
+          <SessionHeader
+            agent={selected}
+            online={state.phase === "ready"}
+            busy={state.busy}
+            focused={focused}
+            onBack={() => {
+              Keyboard.dismiss();
+              controller.select(null);
+              setFocused(false);
+              setCopied(false);
+            }}
+            onSwitch={() => setSwitcher(true)}
+            onMore={() => {
+              Keyboard.dismiss();
+              if (focused) setFocused(false);
+              else setSessionMenu(true);
+            }}
           />
-        </View>
-        <View style={styles.connectionLine}>
-          <View
-            style={[
-              styles.dot,
-              {
-                backgroundColor:
-                  state.phase === "ready" ? colors.done : colors.blocked,
-              },
-            ]}
-          />
-          <Text style={styles.meta}>
-            {state.phase === "loading"
-              ? "正在读取连接"
-              : connection
-                ? state.phase === "offline"
-                  ? "离线 · 保留上次输出"
-                  : "NetBird · 已连接"
-                : "连接你的 Herdr"}
-          </Text>
-          {connection ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={refresh}
-              disabled={state.busy}
-              style={styles.refresh}
-            >
-              <Text style={styles.secondary}>刷新</Text>
-            </Pressable>
-          ) : null}
-        </View>
+        ) : (
+          <>
+            <View style={styles.header}>
+              {selected ? (
+                <Button
+                  label="‹ 会话"
+                  disabled={state.busy}
+                  onPress={() => {
+                    controller.select(null);
+                    setCopied(false);
+                  }}
+                />
+              ) : (
+                <Text style={styles.brand}>ccdriver-mobile</Text>
+              )}
+              <Button
+                label={settings ? "返回" : "设置"}
+                onPress={() => setSettings(!settings)}
+                disabled={state.busy}
+              />
+            </View>
+            <View style={styles.connectionLine}>
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor:
+                      state.phase === "ready" ? colors.done : colors.blocked,
+                  },
+                ]}
+              />
+              <Text style={styles.meta}>
+                {state.phase === "loading"
+                  ? "正在读取连接"
+                  : connection
+                    ? state.phase === "offline"
+                      ? "离线 · 保留上次输出"
+                      : "NetBird · 已连接"
+                    : "连接你的 Herdr"}
+              </Text>
+              {connection ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={refresh}
+                  disabled={state.busy}
+                  style={styles.refresh}
+                >
+                  <Text style={styles.secondary}>刷新</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </>
+        )}
         {state.error ? (
           <Text accessibilityRole="alert" style={styles.error}>
             {state.error}
@@ -522,235 +586,178 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
           </ScrollView>
         ) : selected ? (
           <>
-            <View style={styles.terminalHeader}>
+            {focused && touchDialog && !isHistory ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="切换会话"
-                disabled={state.busy}
-                onPress={() => setSwitcher(true)}
-                style={styles.switchTitle}
+                onPress={() => setFocused(false)}
+                style={styles.focusNotice}
               >
-                <Text
-                  numberOfLines={1}
-                  style={[styles.sessionTitle, { flex: 1 }]}
-                >
-                  {titleOf(selected)}
+                <Text style={styles.attentionLabel}>
+                  有提示等待处理 · 点此退出专注阅读
                 </Text>
-                <Text style={styles.secondary}>切换 ⌄</Text>
               </Pressable>
-              <View style={styles.row}>
-                <Text style={styles.meta}>
-                  {machineOf(selected)} ·{" "}
-                  {selected.agent ? agentForApp(selected.agent) : "Shell"}
-                </Text>
-                <Text
-                  style={[
-                    styles.status,
-                    { color: colors[selected.agent_status] },
-                  ]}
-                >
-                  {statusLabels[selected.agent_status]}
-                </Text>
-              </View>
-              <ScrollView
-                horizontal
-                style={keyboardOpen ? { display: "none" } : undefined}
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.tools}
-              >
-                <Button
-                  label="‹ 上一个"
-                  disabled={state.busy || selectedIndex <= 0}
-                  onPress={() => {
-                    const agent = orderedAgents[selectedIndex - 1];
-                    if (agent) openAgent(agent);
-                  }}
-                />
-                <Button
-                  label="下一个 ›"
-                  disabled={
-                    state.busy ||
-                    selectedIndex < 0 ||
-                    selectedIndex >= orderedAgents.length - 1
-                  }
-                  onPress={() => {
-                    const agent = orderedAgents[selectedIndex + 1];
-                    if (agent) openAgent(agent);
-                  }}
-                />
-                <Button
-                  label={
-                    pinned.has(selected.terminal_id) ? "★ 已置顶" : "☆ 置顶"
-                  }
-                  disabled={!prefs.ready}
-                  onPress={() => togglePin(selected)}
-                />
-                <Button
-                  label="会话配色"
-                  disabled={!prefs.ready}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    setPaletteOpen(true);
-                  }}
-                />
-                <Button
-                  label="A−"
-                  disabled={fontSize <= 10}
-                  onPress={() => setFontSize((size) => size - 1)}
-                />
-                <Button
-                  label="A＋"
-                  disabled={fontSize >= 22}
-                  onPress={() => setFontSize((size) => size + 1)}
-                />
-                <Button
-                  label={copied ? "已复制" : "复制输出"}
-                  disabled={!state.output}
-                  onPress={() => {
-                    void Clipboard.setStringAsync(state.output).then(() =>
-                      setCopied(true),
-                    );
-                  }}
-                />
-              </ScrollView>
-            </View>
+            ) : null}
             <TerminalOutput
               key={selected.terminal_id}
-              text={state.output}
+              text={state.history ?? state.context + state.output}
               fontSize={fontSize}
+              onFont={setFontSize}
+              wrap={wrapOutput}
+              history={{
+                reading: isHistory,
+                changed: state.historyChanged,
+                loading: state.loadingHistory,
+                error: state.historyError,
+                canLoad: Boolean(nextPage && !state.historyExhausted),
+                canHold: Boolean(state.output && !state.busy && !state.pending),
+                onHold: () => controller.holdOutput(),
+                onMore: loadHistory,
+                onResume: returnLive,
+              }}
               appearance={
                 preferenceKey ? prefs.appearances[preferenceKey] : undefined
               }
             />
-            <View style={styles.composer}>
-              {state.pending ? (
-                <View style={styles.pending}>
-                  <Text style={styles.secondary}>
-                    上次发送结果未确认。请先核对输出，App 不会自动重发。
-                  </Text>
-                  <Button
-                    label="已核对输出"
-                    disabled={state.busy}
-                    onPress={() =>
-                      Alert.alert(
-                        "已核对发送结果？",
-                        "确认后可继续发送，不会重发上条消息。",
-                        [
-                          { text: "取消", style: "cancel" },
-                          {
-                            text: "确认",
-                            onPress: () => void controller.acknowledge(),
-                          },
-                        ],
-                      )
+            {!isHistory && !focused ? (
+              <View style={styles.composer}>
+                {state.pending ? (
+                  <View style={styles.pending}>
+                    <Text style={styles.secondary}>
+                      上次发送结果未确认，请先核对输出，App 不会自动重发。
+                    </Text>
+                    <Button
+                      label="已核对输出"
+                      disabled={state.busy}
+                      onPress={() =>
+                        Alert.alert(
+                          "已核对发送结果？",
+                          "确认后可继续发送，不会重发上条消息。",
+                          [
+                            { text: "取消", style: "cancel" },
+                            {
+                              text: "确认",
+                              onPress: () => void controller.acknowledge(),
+                            },
+                          ],
+                        )
+                      }
+                    />
+                  </View>
+                ) : null}
+                {touchDialog ? (
+                  <AnswerDock
+                    dialog={touchDialog}
+                    disabled={!controlsReady || answered?.id === touchDialog.id}
+                    busy={state.busy}
+                    sent={
+                      answered?.id === touchDialog.id ? answered.label : null
                     }
+                    onChoose={(option) => void chooseAnswer(option)}
+                    showKeyboard={showDialogKeyboard}
+                    onKeyboard={() => {
+                      Keyboard.dismiss();
+                      setKeyboardDialog(
+                        showDialogKeyboard ? null : touchDialog.id,
+                      );
+                    }}
                   />
-                </View>
-              ) : null}
-              {touchDialog ? (
-                <AnswerDock
-                  dialog={touchDialog}
-                  disabled={!controlsReady || answered?.id === touchDialog.id}
-                  busy={state.busy}
-                  sent={answered?.id === touchDialog.id ? answered.label : null}
-                  onChoose={(option) => void chooseAnswer(option)}
-                  showKeyboard={showDialogKeyboard}
-                  onKeyboard={() => {
-                    Keyboard.dismiss();
-                    setKeyboardDialog(
-                      showDialogKeyboard ? null : touchDialog.id,
-                    );
-                  }}
-                />
-              ) : null}
-              {!touchDialog || showDialogKeyboard ? (
-                <>
-                  <View
-                    style={[styles.tools, keyboardOpen && { display: "none" }]}
-                  >
-                    {selected.agent &&
-                    !["blocked", "unknown"].includes(selected.agent_status) ? (
-                      <Button
-                        label="消息"
-                        primary={!useTerminalInput}
-                        disabled={state.busy}
-                        onPress={() => setManualTerminal(null)}
+                ) : null}
+                {!touchDialog || showDialogKeyboard ? (
+                  <>
+                    {useTerminalInput && supportsInput && extraKeys ? (
+                      <TerminalControls
+                        disabled={!controlsReady}
+                        onKey={pressKey}
                       />
                     ) : null}
-                    <Button
-                      label="终端输入"
-                      primary={useTerminalInput}
-                      disabled={state.busy}
-                      onPress={() => setManualTerminal(selectedID ?? null)}
-                    />
-                  </View>
-                  {useTerminalInput ? (
-                    <>
-                      <Text style={styles.hint}>
-                        {state.busy
-                          ? "正在等待终端响应…"
-                          : "↑ ↓ 选择，回车确认当前选项；Esc 取消。下方文字输入会按回车提交。"}
-                      </Text>
-                      {supportsInput ? (
-                        <TerminalControls
-                          disabled={!controlsReady}
-                          onKey={pressKey}
-                          compact={keyboardOpen}
-                        />
-                      ) : (
-                        <Text style={styles.hint}>
-                          电脑端网关还未启用终端控制，请更新网关后刷新。
+                    <View style={styles.composerRow}>
+                      {canSwitchInput && supportsInput ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            useTerminalInput ? "切回消息" : "切换终端输入"
+                          }
+                          onPress={() => {
+                            setManualTerminal(
+                              useTerminalInput ? null : selected.terminal_id,
+                            );
+                            setExtraKeys(!useTerminalInput);
+                          }}
+                          style={styles.modeControl}
+                        >
+                          <Text
+                            style={[
+                              styles.modeLabel,
+                              !useTerminalInput && styles.prompt,
+                            ]}
+                          >
+                            {useTerminalInput ? "消息" : ">_"}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                      {useTerminalInput && supportsInput ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            extraKeys ? "收起按键" : "展开终端按键"
+                          }
+                          accessibilityState={{ expanded: extraKeys }}
+                          onPress={() => setExtraKeys(!extraKeys)}
+                          style={[
+                            styles.modeControl,
+                            extraKeys && styles.activeKeys,
+                          ]}
+                        >
+                          <Text style={styles.modeLabel}>按键</Text>
+                        </Pressable>
+                      ) : null}
+                      <TextInput
+                        keyboardAppearance={scheme}
+                        selectionColor={colors.sessionAccent}
+                        accessibilityLabel={
+                          useTerminalInput
+                            ? "终端输入并回车"
+                            : "给 Agent 的消息"
+                        }
+                        multiline
+                        editable={prefs.ready && !state.busy}
+                        value={draft}
+                        maxLength={8000}
+                        onChangeText={(value) => {
+                          if (preferenceKey)
+                            preferences.setDraft(preferenceKey, value);
+                        }}
+                        placeholder={
+                          useTerminalInput
+                            ? "输入到终端…"
+                            : selected.agent_status === "working"
+                              ? "工作中，先写草稿…"
+                              : "发送消息…"
+                        }
+                        placeholderTextColor={colors.sessionHint}
+                        style={[styles.input, styles.draft]}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          useTerminalInput ? "发送到终端并回车" : "发送消息"
+                        }
+                        disabled={!readyToSend || !draft.trim()}
+                        onPress={() => void send()}
+                        style={[
+                          styles.submit,
+                          (!readyToSend || !draft.trim()) && styles.inactive,
+                        ]}
+                      >
+                        <Text style={styles.submitLabel}>
+                          {state.busy ? "…" : useTerminalInput ? "↵" : "↑"}
                         </Text>
-                      )}
-                    </>
-                  ) : selected.agent_status === "working" ? (
-                    <Text style={styles.hint}>
-                      Working · 可先写草稿，或切到“终端输入”直接操作。
-                    </Text>
-                  ) : null}
-                  <View style={styles.composerRow}>
-                    <TextInput
-                      keyboardAppearance={scheme}
-                      selectionColor={colors.accent}
-                      accessibilityLabel={
-                        useTerminalInput ? "终端输入并回车" : "给 Agent 的消息"
-                      }
-                      multiline
-                      editable={prefs.ready && !state.busy}
-                      value={draft}
-                      maxLength={8_000}
-                      onChangeText={(value) => {
-                        if (preferenceKey)
-                          preferences.setDraft(preferenceKey, value);
-                      }}
-                      placeholder={
-                        useTerminalInput
-                          ? "输入文字并按回车…"
-                          : "给这个 Agent 发消息…"
-                      }
-                      placeholderTextColor={colors.muted}
-                      style={[
-                        styles.input,
-                        styles.draft,
-                        keyboardOpen && { maxHeight: 88 },
-                      ]}
-                    />
-                    <Button
-                      label={
-                        state.busy
-                          ? "处理中"
-                          : useTerminalInput
-                            ? "输入 ↵"
-                            : "发送 ↑"
-                      }
-                      primary
-                      disabled={!readyToSend || !draft.trim()}
-                      onPress={() => void send()}
-                    />
-                  </View>
-                </>
-              ) : null}
-            </View>
+                      </Pressable>
+                    </View>
+                  </>
+                ) : null}
+              </View>
+            ) : null}
           </>
         ) : (
           <>
@@ -905,6 +912,76 @@ function Client({ preferences }: { preferences: WorkspacePreferences }) {
             </View>
           </>
         )}
+        {sessionMenu && selected && !settings ? (
+          <SessionMenu
+            onClose={() => setSessionMenu(false)}
+            fontSize={fontSize}
+            onFont={(delta) =>
+              setFontSize((size) => Math.max(10, Math.min(22, size + delta)))
+            }
+            items={[
+              ...(supportsHistory
+                ? [
+                    {
+                      label: isHistory ? "回到最新输出" : "查看历史",
+                      detail: isHistory
+                        ? "继续跟随实时终端"
+                        : "向上滚动也可以直接回看",
+                      disabled: !state.output || state.pending || state.busy,
+                      onPress: isHistory ? returnLive : loadHistory,
+                    },
+                  ]
+                : []),
+              {
+                label: wrapOutput ? "切换原始排版" : "适应手机屏宽",
+                detail: wrapOutput
+                  ? "保留电脑终端的列宽，左右滑动查看"
+                  : "长行在手机宽度内换行",
+                onPress: () => setWrapOutput(!wrapOutput),
+              },
+              {
+                label: "专注阅读",
+                detail: "收起工具和输入区，让内容占据屏幕",
+                onPress: () => {
+                  Keyboard.dismiss();
+                  setFocused(true);
+                },
+              },
+              {
+                label: copied ? "已复制输出" : "复制输出",
+                onPress: () =>
+                  void Clipboard.setStringAsync(
+                    state.history ?? state.context + state.output,
+                  ).then(() => setCopied(true)),
+              },
+              {
+                label: pinned.has(selected.terminal_id)
+                  ? "取消置顶"
+                  : "置顶会话",
+                disabled: !prefs.ready,
+                onPress: () => togglePin(selected),
+              },
+              { label: "会话配色", onPress: () => setPaletteOpen(true) },
+              {
+                label: "上一个会话",
+                disabled: selectedIndex <= 0,
+                onPress: () => {
+                  const a = orderedAgents[selectedIndex - 1];
+                  if (a) openAgent(a);
+                },
+              },
+              {
+                label: "下一个会话",
+                disabled: selectedIndex >= orderedAgents.length - 1,
+                onPress: () => {
+                  const a = orderedAgents[selectedIndex + 1];
+                  if (a) openAgent(a);
+                },
+              },
+              { label: "App 设置", onPress: () => setSettings(true) },
+            ]}
+          />
+        ) : null}
         <SessionSwitcher
           visible={switcher && Boolean(selected) && !settings}
           agents={state.snapshot?.agents ?? []}
@@ -1082,30 +1159,70 @@ const useStyles = themedStyles((colors) =>
       lineHeight: 24,
       color: colors.secondary,
     },
-    terminalHeader: {
-      paddingHorizontal: 16,
-      paddingTop: 8,
-      paddingBottom: 12,
-      gap: 8,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.line,
+    dockInset: {
+      position: "absolute",
+      bottom: 0,
+      left: 0,
+      right: 0,
+      backgroundColor: colors.sessionDock,
     },
-    sessionTitle: { fontSize: 18, fontWeight: "600", color: colors.ink },
-    tools: { flexDirection: "row", gap: 8 },
     composer: {
       borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.line,
-      padding: 12,
-      gap: 12,
+      borderTopColor: colors.sessionLine,
+      backgroundColor: colors.sessionDock,
+      paddingHorizontal: 8,
+      paddingVertical: 6,
+      gap: 6,
     },
-    composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
+    modeControl: {
+      minHeight: 44,
+      minWidth: 44,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: 10,
+    },
+    modeLabel: { fontSize: 14, fontWeight: "500", color: colors.sessionAccent },
+    prompt: {
+      fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+      fontSize: 19,
+      fontWeight: "600",
+    },
+    activeKeys: { backgroundColor: colors.sessionField },
+    submit: {
+      height: 44,
+      width: 44,
+      borderRadius: 22,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.sessionAccent,
+    },
+    inactive: { opacity: 0.45 },
+    submitLabel: {
+      fontSize: 22,
+      fontWeight: "600",
+      color: colors.sessionField,
+    },
+    focusNotice: {
+      minHeight: 44,
+      justifyContent: "center",
+      paddingHorizontal: 12,
+      backgroundColor: colors.attention,
+    },
+    attentionLabel: { fontSize: 12, color: colors.blocked, fontWeight: "500" },
+    composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 4 },
     draft: {
       flex: 1,
-      maxHeight: 144,
-      paddingTop: 12,
+      minHeight: 44,
+      maxHeight: 96,
+      backgroundColor: colors.sessionField,
+      color: colors.sessionText,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.sessionLine,
+      borderRadius: 12,
+      paddingTop: 11,
+      paddingBottom: 10,
       textAlignVertical: "top",
     },
-    hint: { fontSize: 12, color: colors.muted },
     pending: { gap: 8 },
   }),
 );

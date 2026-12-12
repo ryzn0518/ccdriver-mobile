@@ -7,6 +7,7 @@ import {
   type HerdrDialog,
 } from "./contracts.ts";
 import { HerdrClient, HerdrRequestError, type HerdrFetch } from "./client.ts";
+import { olderRows } from "./scrollback.ts";
 
 interface Storage {
   read(key: string): Promise<string | null>;
@@ -19,6 +20,14 @@ interface State {
   snapshot: HerdrSnapshot | null;
   selected: HerdrAgent | null;
   output: string;
+  // Live output and dialogs always come from a screen-only read.
+  context: string;
+  history: string | null;
+  historyChanged: boolean;
+  historyExhausted: boolean;
+  historyError: string | null;
+  historyLines: number;
+  loadingHistory: boolean;
   dialog: HerdrDialog | null;
   inputReady: boolean;
   pending: boolean;
@@ -30,11 +39,21 @@ interface State {
 const connectionKey = "herdr.connection.v1";
 const decodeConnection = Schema.decodeUnknownSync(HerdrConnection);
 const pendingKey = (origin: string) => `herdr.pending.v1.${origin}`;
+const emptyScrollback = {
+  context: "",
+  history: null,
+  historyChanged: false,
+  historyExhausted: false,
+  historyError: null,
+  historyLines: 0,
+  loadingHistory: false,
+};
 const initialState: State = {
   connection: null,
   snapshot: null,
   selected: null,
   output: "",
+  ...emptyScrollback,
   dialog: null,
   inputReady: false,
   pending: false,
@@ -48,6 +67,7 @@ export class HerdrController {
   private readonly listeners = new Set<() => void>();
   private generation = 0;
   private syncing = false;
+  private historyRequest = 0;
   private readonly ports: {
     fetch: HerdrFetch;
     secrets: Storage;
@@ -124,6 +144,7 @@ export class HerdrController {
           pending,
           selected: snapshot.agents[0] ?? null,
           output: "",
+          ...emptyScrollback,
           dialog: null,
           phase: "ready",
         });
@@ -139,6 +160,7 @@ export class HerdrController {
     this.update({
       selected: agent,
       output: "",
+      ...emptyScrollback,
       dialog: null,
       inputReady: false,
       error: null,
@@ -163,21 +185,41 @@ export class HerdrController {
               agent.terminal_id === previous.terminal_id,
           ) ?? null)
         : null;
+      const reset =
+        !selected || snapshot.gateway_id !== this.state.snapshot?.gateway_id;
+      if (reset) ++this.historyRequest;
       this.update({
         snapshot,
         selected,
         error: null,
         phase: "ready",
-        ...(!selected ? { output: "", dialog: null, inputReady: false } : {}),
+        ...(reset
+          ? { ...emptyScrollback, output: "", dialog: null, inputReady: false }
+          : {}),
       });
       if (selected) {
         const output = await client.output(selected, signal);
-        if (current())
-          this.update({
-            output: output.text,
-            dialog: output.dialog ?? null,
-            inputReady: true,
-          });
+        if (!current()) return;
+        const {
+          output: previous,
+          history,
+          context,
+          historyChanged,
+        } = this.state;
+        // Retain the cached prefix for in-place edits, but drop it when
+        // the terminal scrolls or redraws. A subsequent drag can fetch it again.
+        const sameTop =
+          previous === output.text ||
+          previous.split("\n", 3).join("\n") ===
+            output.text.split("\n", 3).join("\n");
+        this.update({
+          output: output.text,
+          context: sameTop ? context : "",
+          dialog: output.dialog ?? null,
+          inputReady: history === null,
+          historyChanged:
+            history !== null && (historyChanged || output.text !== previous),
+        });
       }
     } catch (error) {
       if (current()) {
@@ -187,6 +229,110 @@ export class HerdrController {
     } finally {
       this.syncing = false;
     }
+  }
+  // A best-effort first page makes short screens scrollable. This is
+  // independent of polling, so a slow scrollback never blocks live input.
+  async prefetchHistory(signal: AbortSignal) {
+    const { connection, snapshot, selected, output, history } = this.state;
+    if (
+      !connection ||
+      !selected ||
+      this.state.context ||
+      signal.aborted ||
+      history !== null ||
+      !output ||
+      !snapshot?.capabilities?.includes("terminal-history-v1")
+    )
+      return;
+    const request = ++this.historyRequest;
+    const generation = this.generation;
+    try {
+      const capture = await new HerdrClient(
+        connection,
+        this.ports.fetch,
+      ).output(selected, signal, 200);
+      if (
+        signal.aborted ||
+        generation !== this.generation ||
+        request !== this.historyRequest ||
+        this.state.history !== null
+      )
+        return;
+      const context = olderRows(capture.text, this.state.output);
+      if (context) this.update({ context });
+    } catch {
+      // A user-initiated read can retry and report an actionable error.
+    }
+  }
+  holdOutput() {
+    const { history, busy, pending, output, context, selected } = this.state;
+    if (!selected || busy || pending || history !== null || !output) return;
+    ++this.historyRequest;
+    this.update({
+      history: context + output,
+      historyLines: context ? 200 : 0,
+      historyChanged: false,
+      historyError: null,
+      inputReady: false,
+    });
+  }
+  async readHistory(lines: number, signal: AbortSignal) {
+    const { connection, snapshot, selected, busy, pending } = this.state;
+    if (
+      !connection ||
+      !selected ||
+      busy ||
+      pending ||
+      this.state.loadingHistory ||
+      this.state.historyExhausted ||
+      !snapshot?.capabilities?.includes("terminal-history-v1") ||
+      signal.aborted ||
+      !Number.isInteger(lines) ||
+      lines < 1 ||
+      lines > 1000
+    )
+      return false;
+    this.holdOutput();
+    const visible = this.state.history;
+    if (visible === null || lines <= this.state.historyLines) return false;
+    const request = ++this.historyRequest;
+    const generation = this.generation;
+    const current = () =>
+      request === this.historyRequest && generation === this.generation;
+    this.update({ loadingHistory: true, historyError: null });
+    try {
+      const capture = await new HerdrClient(
+        connection,
+        this.ports.fetch,
+      ).output(selected, signal, lines);
+      if (!current() || signal.aborted) return false;
+      const prefix = olderRows(capture.text, visible);
+      if (prefix === null) {
+        this.update({ historyError: "终端内容已变化，请回到最新后重试" });
+        return false;
+      }
+      this.update({
+        history: prefix + visible,
+        historyLines: lines,
+        historyExhausted: !prefix,
+      });
+      return true;
+    } catch {
+      if (current() && !signal.aborted)
+        this.update({ historyError: "历史读取失败，点此重试" });
+      return false;
+    } finally {
+      if (current()) this.update({ loadingHistory: false });
+    }
+  }
+  returnToLive() {
+    if (this.state.history === null) return;
+    ++this.historyRequest;
+    this.update({
+      ...emptyScrollback,
+      context: this.state.context,
+      inputReady: false,
+    });
   }
   async send(text: string, signal: AbortSignal) {
     return this.perform({ kind: "prompt", text }, signal);
@@ -218,6 +364,8 @@ export class HerdrController {
       !snapshot ||
       !selected ||
       pending ||
+      this.state.history !== null ||
+      this.state.loadingHistory ||
       busy ||
       phase !== "ready" ||
       ("text" in action && !action.text.trim()) ||

@@ -22,6 +22,7 @@ async function fixture() {
       coreError: false,
       keys: [] as { terminal: string; keys: string[] }[],
       interactiveInputs: 0,
+      readHistory: [] as number[],
     };
     const socket = NodeNet.createServer((connection) => {
       let buffer = "";
@@ -76,9 +77,12 @@ async function fixture() {
           };
         } else if (request.method === "terminal.read") {
           expect(["t1", "t2", "remote/t9"]).toContain(request.params.terminal);
-          expect(request.params.lines).toBe(0);
+          state.readHistory.push(request.params.lines as number);
           result = {
-            text: state.malformedRead ? null : state.output,
+            text: state.malformedRead
+              ? null
+              : (Number(request.params.lines) > 0 ? "历史记录\n" : "") +
+                state.output,
             complete: true,
             how: "screen",
           };
@@ -471,4 +475,32 @@ it("binds a touch answer to the freshly read prompt, deduplicates taps, and pres
   expect((await test.call("/api/herdr/answer", uncertain)).status).toBe(502);
   expect((await test.call("/api/herdr/answer", uncertain)).status).toBe(502);
   expect(test.state.keys).toHaveLength(2);
+});
+
+it("reads bounded history on demand and never exposes actionable dialogs from a history snapshot", async () => {
+  await using test = await fixture();
+  test.state.status = "blocked";
+  test.state.output = await NodeFSP.readFile(
+    new URL(
+      "../../src/herdr/fixtures/codex--approval-exec.txt",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const query = new URLSearchParams({
+    pane_id: test.prompt.pane_id,
+    terminal_id: test.prompt.terminal_id,
+    history_lines: "200",
+  });
+  const response = await test.call(`/api/herdr/output?${query}`);
+  expect(response.status).toBe(200);
+  const output = await response.json();
+  expect(output.text.startsWith("历史记录\n")).toBe(true);
+  expect(output.dialog).toBeUndefined();
+  expect(test.state.readHistory).toEqual([200]);
+  for (const value of ["-1", "1001", "abc"]) {
+    query.set("history_lines", value);
+    expect((await test.call(`/api/herdr/output?${query}`)).status).toBe(400);
+  }
+  expect(test.state.keys).toEqual([]);
 });

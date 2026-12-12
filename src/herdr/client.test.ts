@@ -111,6 +111,9 @@ function fixture() {
   const data = storage();
   const state = {
     submissions: 0,
+    screen: "输出",
+    older: "",
+    beforeHistory: async () => {},
     loseReply: false,
     failSave: false,
     gateway: "gateway-1",
@@ -150,18 +153,29 @@ function fixture() {
       };
     }
     expect(init.headers.Authorization).toBe("Bearer device-token");
+    const history = new URL(url).searchParams.has("history_lines");
+    if (history) await state.beforeHistory();
     return {
       ok: true,
       status: 200,
       url,
       json: async () =>
         url.includes("/output?")
-          ? { text: "输出", ...(state.dialog ? { dialog: state.dialog } : {}) }
+          ? {
+              text: (history ? state.older : "") + state.screen,
+              ...(state.dialog ? { dialog: state.dialog } : {}),
+            }
           : {
               protocol: "t3-herdr-v1",
               gateway_id: state.gateway,
               ...(state.supportsInput
-                ? { capabilities: ["terminal-input-v1", "touch-dialog-v1"] }
+                ? {
+                    capabilities: [
+                      "terminal-input-v1",
+                      "touch-dialog-v1",
+                      "terminal-history-v1",
+                    ],
+                  }
                 : {}),
               agents: [agent],
             },
@@ -312,4 +326,130 @@ it("answers only the currently displayed dialog and clears it when switching ses
     await controller.answer("dialog-a", "1", new AbortController().signal),
   ).toBe(false);
   expect(test.state.submissions).toBe(1);
+});
+
+it("keeps history read-only, polls live output and requires a fresh screen before resuming input", async () => {
+  const test = fixture();
+  const c = new HerdrController(test.ports);
+  const signal = new AbortController().signal;
+  await c.connect("http://100.80.10.20:8787", "device-token", signal);
+  await c.sync(signal);
+  expect(await c.readHistory(200, signal)).toBe(true);
+  expect(c.getSnapshot().history).toBe("输出");
+  test.state.screen = "进度已更新";
+  await c.sync(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    history: "输出",
+    output: "进度已更新",
+    historyChanged: true,
+    inputReady: false,
+  });
+  expect(await c.answer("dialog-a", "1", signal)).toBe(false);
+  expect(await c.keys(["enter"], signal)).toBe(false);
+  expect(await c.send("do work", signal)).toBe(false);
+  expect(test.state.submissions).toBe(0);
+  c.returnToLive();
+  expect(await c.keys(["enter"], signal)).toBe(false);
+  await c.sync(signal);
+  expect(await c.keys(["enter"], signal)).toBe(true);
+});
+
+async function activeSession() {
+  const test = fixture();
+  const c = new HerdrController(test.ports);
+  const signal = new AbortController().signal;
+  await c.connect("http://100.80.10.20:8787", "device-token", signal);
+  await c.sync(signal);
+  return { c, signal, state: test.state };
+}
+
+it("warms scrollback once without replacing the live dialog or locking input", async () => {
+  const { c, signal, state } = await activeSession();
+  state.older = "one\ntwo\n";
+  state.dialog = null;
+  await c.prefetchHistory(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    context: state.older,
+    history: null,
+    output: "输出",
+    inputReady: true,
+    dialog: { id: "dialog-a" },
+  });
+  c.holdOutput();
+  expect(c.getSnapshot().history).toBe("one\ntwo\n输出");
+  state.older = "zero\none\ntwo\n";
+  await c.readHistory(500, signal);
+  expect(c.getSnapshot().history).toBe("zero\none\ntwo\n输出");
+  state.screen = "new frame";
+  await c.sync(signal);
+  expect(c.getSnapshot().history).toBe("zero\none\ntwo\n输出");
+  c.returnToLive();
+  expect(c.getSnapshot()).toMatchObject({
+    output: state.screen,
+    history: null,
+    context: "",
+    historyChanged: false,
+  });
+});
+
+it("keeps late history responses out of live output and other sessions", async () => {
+  const { c, signal, state } = await activeSession();
+  const wait = Promise.withResolvers<void>();
+  state.older = "older\n";
+  state.beforeHistory = () => wait.promise;
+  const read = c.readHistory(200, signal);
+  c.returnToLive();
+  const warm = c.prefetchHistory(signal);
+  c.select(null);
+  wait.resolve();
+  expect(await read).toBe(false);
+  await warm;
+  expect(c.getSnapshot()).toMatchObject({
+    selected: null,
+    history: null,
+    context: "",
+    loadingHistory: false,
+  });
+});
+
+it("keeps live polling independent of errors and unalignable captures", async () => {
+  const { c, signal, state } = await activeSession();
+  state.beforeHistory = async () => {
+    throw new Error("timeout");
+  };
+  await c.prefetchHistory(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    phase: "ready",
+    inputReady: true,
+    error: null,
+  });
+  expect(await c.readHistory(200, signal)).toBe(false);
+  expect(c.getSnapshot().historyError).toMatch(/重试/);
+  state.beforeHistory = async () => {};
+  state.screen = "different terminal screen";
+  expect(await c.readHistory(200, signal)).toBe(false);
+  await c.sync(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    history: "输出",
+    output: state.screen,
+    phase: "ready",
+    busy: false,
+    loadingHistory: false,
+  });
+  c.returnToLive();
+  expect(c.getSnapshot().historyError).toBeNull();
+});
+
+it("discards old scrollback on gateway replacement even for a reused terminal id", async () => {
+  const { c, signal, state } = await activeSession();
+  state.older = "older\n";
+  await c.prefetchHistory(signal);
+  c.holdOutput();
+  state.gateway = "replacement";
+  await c.sync(signal);
+  expect(c.getSnapshot()).toMatchObject({
+    history: null,
+    context: "",
+    historyLines: 0,
+  });
 });

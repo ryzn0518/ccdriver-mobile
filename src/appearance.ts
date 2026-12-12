@@ -3,7 +3,7 @@ import { darkColors, lightColors } from "./ui/theme.ts";
 export type ThemeMode = "system" | "light" | "dark";
 export type ColorScheme = "light" | "dark";
 export const sessionColors = [
-  { id: "default", label: "默认", dark: "#0c0e10", light: "#f5f5f2" },
+  { id: "default", label: "默认", dark: "#1e1e2e", light: "#ffffff" },
   { id: "slate", label: "石墨", dark: "#1b2026", light: "#e8ebef" },
   { id: "blue", label: "海蓝", dark: "#102136", light: "#e7effb" },
   { id: "green", label: "森林", dark: "#14291e", light: "#e7f2e8" },
@@ -101,42 +101,60 @@ export function readableColor(foreground: string, background: string) {
   return target ? "#ffffff" : "#000000";
 }
 
+// Catppuccin Mocha and Latte slots in Ghostty's ANSI order.
 const darkAnsi = [
-  "#242a32",
-  "#e59494",
-  "#b6d39f",
-  "#e7c98d",
-  "#a6bedf",
-  "#c5afe0",
-  "#9dd4d2",
-  "#e4e3df",
-  "#7a818b",
-  "#f1b4b4",
-  "#cee6b8",
-  "#f4dba9",
-  "#c5d8f1",
-  "#ddc8f0",
-  "#bce9e4",
-  "#ffffff",
+  "#45475a",
+  "#f38ba8",
+  "#a6e3a1",
+  "#f9e2af",
+  "#89b4fa",
+  "#f5c2e7",
+  "#94e2d5",
+  "#bac2de",
+  "#585b70",
+  "#f7aec2",
+  "#c2ecbf",
+  "#fcd682",
+  "#aeccfc",
+  "#f398da",
+  "#b1eae1",
+  "#a6adc8",
 ];
 const lightAnsi = [
-  "#242a32",
-  "#a03737",
-  "#386529",
-  "#825800",
-  "#2e5e9e",
-  "#78439a",
-  "#23656c",
-  "#59615a",
-  "#646b74",
-  "#b53a3a",
-  "#417834",
-  "#916600",
-  "#386eb2",
-  "#8a50a8",
-  "#267c80",
-  "#ffffff",
+  "#bcc0cc",
+  "#d20f39",
+  "#40a02b",
+  "#df8e1d",
+  "#1e66f5",
+  "#ea76cb",
+  "#179299",
+  "#5c5f77",
+  "#acb0be",
+  "#e7103f",
+  "#46b02f",
+  "#e49931",
+  "#3878f6",
+  "#ef95d7",
+  "#19a1a8",
+  "#6c6f85",
 ];
+
+export type TerminalBand = "prompt" | "added" | "removed";
+
+// Tint the session's actual background so custom themes keep their character.
+function tint(background: string, accent: string, amount: number) {
+  const base = rgb(background)!;
+  return (
+    "#" +
+    rgb(accent)!
+      .map((c, i) =>
+        Math.round(base[i]! * (1 - amount) + c * amount)
+          .toString(16)
+          .padStart(2, "0"),
+      )
+      .join("")
+  );
+}
 export function terminalPalette(
   scheme: ColorScheme,
   appearance?: SessionAppearance,
@@ -149,21 +167,36 @@ export function terminalPalette(
   const light =
     contrastRatio("#000000", background) > contrastRatio("#ffffff", background);
   const foreground = readableColor(
-    appearance?.foreground ?? (light ? "#20261d" : "#ecefe7"),
+    appearance?.foreground ?? (light ? "#4c4f69" : "#cdd6f4"),
     background,
   );
+  const ansi = light ? lightAnsi : darkAnsi;
   return {
     background,
     foreground,
+    bands: {
+      prompt: tint(background, ansi[4]!, light ? 0.11 : 0.2),
+      added: tint(background, ansi[2]!, light ? 0.11 : 0.1),
+      removed: tint(background, ansi[1]!, light ? 0.1 : 0.11),
+    },
+    promptEdge: ansi[4]!,
+
     accent: readableColor(app.accent, background),
-    muted: readableColor(light ? "#667160" : "#a5aab3", background),
-    ansi: light ? lightAnsi : darkAnsi,
+    muted: readableColor(light ? "#6c6f85" : "#9399b2", background),
+    ansi,
   };
 }
 export type TerminalPalette = ReturnType<typeof terminalPalette>;
 export function terminalPaint(
-  segment: { fg?: string; bg?: string; inverse?: boolean },
+  segment: {
+    fg?: string;
+    bg?: string;
+    inverse?: boolean;
+    dim?: boolean;
+    muted?: boolean;
+  },
   palette: TerminalPalette,
+  band?: TerminalBand,
 ) {
   const resolve = (value?: string) => {
     if (!value) return undefined;
@@ -180,8 +213,9 @@ export function terminalPaint(
       : resolve(segment.fg);
   return {
     foreground: readableColor(
-      foreground ?? palette.foreground,
-      background ?? palette.background,
+      foreground ??
+        (segment.dim || segment.muted ? palette.muted : palette.foreground),
+      background ?? (band ? palette.bands[band] : palette.background),
     ),
     background,
   };

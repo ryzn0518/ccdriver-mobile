@@ -50,3 +50,28 @@ it("preserves readable explicit colors and follows default inverse video on a cu
     background: palette.foreground,
   });
 });
+
+it("keeps highlighted rows readable on light, dark and custom backgrounds", () => {
+  for (const scheme of ["dark", "light"] as const) {
+    for (const background of [undefined, "#ffeecc", "#121020", "#808080"]) {
+      const palette = terminalPalette(scheme, {
+        preset: "default",
+        background,
+      });
+      for (const band of ["prompt", "added", "removed"] as const) {
+        expect(palette.bands[band]).not.toBe(palette.background);
+        for (const fg of [
+          undefined,
+          "var(--ansi-1)",
+          "var(--ansi-2)",
+          "var(--ansi-6)",
+        ]) {
+          const { foreground } = terminalPaint({ fg }, palette, band);
+          expect(
+            contrastRatio(foreground, palette.bands[band]),
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  }
+});

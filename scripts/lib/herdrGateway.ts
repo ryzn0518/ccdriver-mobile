@@ -303,7 +303,11 @@ export function createHerdrGateway(options: {
       if (request.method === "GET" && url.pathname === "/api/herdr/agents") {
         send(200, {
           protocol: "t3-herdr-v1",
-          capabilities: ["terminal-input-v1", "touch-dialog-v1"],
+          capabilities: [
+            "terminal-input-v1",
+            "touch-dialog-v1",
+            "terminal-history-v1",
+          ],
           gateway_id: gatewayID,
           ...(await snapshot()),
         });
@@ -311,18 +315,30 @@ export function createHerdrGateway(options: {
         request.method === "GET" &&
         url.pathname === "/api/herdr/output"
       ) {
+        const historyLines = Number(
+          url.searchParams.get("history_lines") ?? "0",
+        );
+        if (
+          !Number.isInteger(historyLines) ||
+          historyLines < 0 ||
+          historyLines > 1000
+        )
+          throw new GatewayError(400, "历史行数应为 0 到 1000。");
         const pane = url.searchParams.get("pane_id") ?? "";
         const agent = await findAgent(
           pane,
           url.searchParams.get("terminal_id") ?? "",
         );
         const result = decodeRead(
-          await callHerdr(options.socketPath, "terminal.read", {
-            terminal: pane,
-            lines: 0,
-          }),
+          await callHerdr(
+            options.socketPath,
+            "terminal.read",
+            { terminal: pane, lines: historyLines },
+            historyLines ? 8_000 : 15_000,
+          ),
         );
-        const dialog = interactive(agent, result.text);
+        const dialog =
+          historyLines === 0 ? interactive(agent, result.text) : null;
         send(200, {
           text: result.text,
           ...(dialog ? { dialog: dialog.wire } : {}),

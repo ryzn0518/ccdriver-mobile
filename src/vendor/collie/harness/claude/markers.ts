@@ -12,6 +12,14 @@ import { readKeyHintFooter } from "../menu-hints.ts";
 
 import type { PromptFamily } from "../prompt-model.ts";
 
+import { frameAt, frameEdge, plainRows, type IdleProfile } from "../../surface/frame.ts";
+
+import { requireProfile } from "../../surface/profile.ts";
+
+/** The Claude profile's input-frame anchors (lib/surface/profiles/claude.json, M56 spec 03). The frame
+ *  module finds the box from them; the box locator (chrome.ts) and insideInputFrame both read them. */
+export const CLAUDE_IDLE: IdleProfile = requireProfile("claude").idle;
+
 // A whole line that is nothing but horizontal-rule glyphs: Unicode box-drawing (U+2500–U+257F, which
 // includes the dashed forms ╌ ╍ ┄ ┅ …), the block eighths used as rules (U+2581–U+2594, e.g. ▁ ▔),
 // and the figure/en/em/horizontal-bar dashes (U+2012–U+2015). ASCII `-`/`=` are deliberately
@@ -45,6 +53,31 @@ export function isRuleRow(texts: readonly string[], i: number): boolean {
     if (isHorizontalRule(text))
         return true;
     return i > 0 && RULE_STUB.test(text.trim()) && isHorizontalRule(texts[i - 1]!);
+}
+
+// The prompt row ("❯", or "!" followed by whitespace in shell mode, so an ordinary "!important"
+// line inside the frame is not a prompt) is the profile's `idle.frame.prompt` anchor since M56 spec 03.
+// chrome.ts's marks under the box (isFrameMark) deliberately do NOT learn the bang: shell mode's bang
+// only ever appears INSIDE the frame, and a "!"-led transcript row below the box stays ordinary text.
+/**
+ * Whether row `row` sits inside a Claude input box: the first frame edge under it (a column-0 border
+ * or prompt row, `frameEdge`) is a bottom edge, and the frame module's walk up from that edge
+ * (`frameAt`) closes on a top border ABOVE `row`. So the row is the box's "❯" prompt row or one of its
+ * indented continuation rows: the operator's own draft. A dialog replaces the composer, so a dialog's
+ * own words never sit in one, and the dialog evidence tests (namesPlanDialog) skip such rows: draft
+ * text is never a dialog. A pure frame test, not the box locator (locateInputBox asks those tests
+ * first, so it cannot be asked back); a box the locator would refuse for its tail still holds a
+ * draft here.
+ */
+export function insideInputFrame(texts: string[], row: number): boolean {
+    const rows = plainRows(texts);
+    for (let i = row + 1; i < texts.length && i - row <= CLAUDE_IDLE.frame.maxDraftRows + 1; i++) {
+        if (frameEdge(texts[i]!, CLAUDE_IDLE) === null)
+            continue;
+        const frame = frameAt(rows, i, CLAUDE_IDLE);
+        return frame !== null && frame.top < row;
+    }
+    return false;
 }
 
 // A MULTI-question AskUserQuestion renders a step indicator above the current question — one
@@ -131,6 +164,72 @@ export function namesPermissionDialog(texts: string[]): boolean {
         if (yes < 0 && PERMISSION_FIRST_ROW.test(texts[i]!))
             yes = i;
         else if (yes >= 0 && PERMISSION_LAST_ROW.test(texts[i]!))
+            return true;
+    }
+    return false;
+}
+
+// The plan-approval dialog's own words, read off `claude--plan-approval*.txt` and
+// `claude-lab--plan-approval*.txt` (Claude Code 2.1.27x to 2.1.291):
+// "Claude has written up a plan and is ready to execute. Would you like to proceed?", which wraps
+// onto three rows at 40 columns, then a numbered menu that opens on `1.` and goes on to `2.`. The
+// footer is NOT that evidence: 2.1.291 prints "ctrl+g to edit in nano" on the statusline row under
+// any multi-line draft (`claude-lab--draft-adversarial--w*.txt`).
+const PLAN_QUESTION = /\bready\s+to\s+execute\.\s+would\s+you\s+like\s+to\s+proceed\?$/i;
+
+const PLAN_FIRST_ROW = /^\s*(?:❯\s*)?1\.\s+\S/;
+
+const PLAN_SECOND_ROW = /^\s*(?:❯\s*)?2\.\s+\S/;
+
+// The question, a menu of up to five options, a feedback value wrapped onto a few rows, the hint and
+// the footer with its wrapped path all sit in the last rows of the screen.
+const PLAN_SCAN_ROWS = 30;
+
+// The question reaches its "?" within three rows at 40 columns.
+const PLAN_QUESTION_ROWS = 4;
+
+/**
+ * True when the screen's last rows are the plan-approval dialog by its own words: the question
+ * ending "ready to execute. Would you like to proceed?" (it may wrap), then a `1.` row, then a `2.`
+ * row. The evidence `classifyFooter` needs before it may claim the `plan` family from the "ctrl+g to
+ * edit" hint or the plan file's path (ADR 0053: a family claim is answered from the dialog, never
+ * from one phrase any screen may print).
+ *
+ * Rows inside the input box are never that evidence (insideInputFrame). Claude Code 2.1.291 prints
+ * the "ctrl+g to edit in nano" hint under any multi-line draft, so a draft that quotes the question
+ * and two numbered rows used to name the dialog: the box was refused and a send stalled, the unread
+ * card covered a live composer, or a `❯`-pointed copy was lifted as two plan buttons that type digits
+ * into the draft. The real dialog replaces the composer, so its words never sit in a box.
+ */
+export function namesPlanDialog(texts: string[]): boolean {
+    let end = texts.length - 1;
+    while (end >= 0 && isBlank(texts[end]!))
+        end--;
+    const from = Math.max(0, end - PLAN_SCAN_ROWS);
+    for (let i = from; i <= end; i++) {
+        let joined = "";
+        for (let j = i; j <= Math.min(end, i + PLAN_QUESTION_ROWS - 1); j++) {
+            if (isBlank(texts[j]!))
+                break;
+            joined = joined === "" ? texts[j]!.trim() : `${joined} ${texts[j]!.trim()}`;
+            if (!PLAN_QUESTION.test(joined))
+                continue;
+            // The row that ends the question: in the box, the whole question is the draft's.
+            if (insideInputFrame(texts, j))
+                break;
+            return hasPlanMenu(texts, j + 1, end);
+        }
+    }
+    return false;
+}
+
+/** A `1.` row and then a `2.` row between `from` and `end`, inclusive, neither inside the input box. */
+function hasPlanMenu(texts: string[], from: number, end: number): boolean {
+    let first = -1;
+    for (let i = from; i <= end; i++) {
+        if (first < 0 && PLAN_FIRST_ROW.test(texts[i]!) && !insideInputFrame(texts, i))
+            first = i;
+        else if (first >= 0 && PLAN_SECOND_ROW.test(texts[i]!) && !insideInputFrame(texts, i))
             return true;
     }
     return false;
@@ -275,6 +374,12 @@ export function classifyFooter(text: string, texts: string[]): PromptFamily | nu
     // The plan arms need the plan dialog's own words. Claude Code 2.1.291 prints "ctrl+g to edit in
     // nano" on the statusline row under any multi-line draft, and reading that as `plan` took the
     // input box away from every send (ADR 0053).
+    const planFooter = /ctrl\+g to edit\b/.test(t) || /\.claude\/plans\//.test(t);
+    // The plan file lives under CLAUDE_CONFIG_DIR, which need not be `.claude`, and a long path moves
+    // below the footer's own "ctrl+g to edit …·" row, alone on one row or broken across two.
+    const planPath = !planFooter && planPathRows(texts).some((i) => texts[i] === text);
+    if ((planFooter || planPath) && namesPlanDialog(texts))
+        return "plan";
     if (/\btab to amend\b/.test(t))
         return "permission";
     // The same dialog with its pointer off the Yes and No rows, or with an amend note open: the hint
@@ -284,4 +389,4 @@ export function classifyFooter(text: string, texts: string[]): PromptFamily | nu
     return null;
 }
 
-export { lineText, isBlank, type PromptFamily, readKeyHintFooter, CLAUDE_RULE_GLYPH_CLASS, hasQuestionMark };
+export { lineText, isBlank, type PromptFamily, readKeyHintFooter, CLAUDE_RULE_GLYPH_CLASS, plainRows, type IdleProfile, requireProfile, frameEdge, frameAt, hasQuestionMark };

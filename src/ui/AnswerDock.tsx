@@ -1,4 +1,11 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import type { HerdrDialog } from "../herdr/contracts.ts";
 import { themedStyles } from "./AppTheme.tsx";
 export function AnswerDock({
@@ -19,17 +26,37 @@ export function AnswerDock({
   onKeyboard(): void;
 }) {
   const { styles } = useStyles();
+  const { height } = useWindowDimensions();
+  if (showKeyboard)
+    return (
+      <View style={styles.footer}>
+        <Text style={styles.caption}>手动终端</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={onKeyboard}
+          style={styles.keyboard}
+        >
+          <Text style={styles.link}>返回点选</Text>
+        </Pressable>
+      </View>
+    );
   return (
     <View style={styles.dock}>
       <View style={styles.heading}>
         <Text style={styles.caption}>
-          {dialog.family === "select" ? "请选择" : "等待你的授权"}
+          {dialog.family === "select"
+            ? "回答问题"
+            : dialog.family === "plan"
+              ? "计划确认"
+              : dialog.family === "trust"
+                ? "目录信任"
+                : "操作授权"}
         </Text>
         <Text style={styles.hint}>点选即可提交</Text>
       </View>
       {!showKeyboard ? (
         <ScrollView
-          style={styles.scroll}
+          style={[styles.scroll, { maxHeight: Math.min(280, height * 0.38) }]}
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.options}
         >
@@ -92,13 +119,21 @@ const useStyles = themedStyles((colors) =>
       justifyContent: "space-between",
       alignItems: "center",
     },
-    caption: { fontSize: 13, fontWeight: "600", color: colors.accent },
+    caption: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.blocked,
+      backgroundColor: colors.attention,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 6,
+    },
     hint: { fontSize: 12, color: colors.muted, flexShrink: 1 },
     scroll: { maxHeight: 300 },
     options: { gap: 8, paddingBottom: 2 },
     question: {
       color: colors.ink,
-      fontSize: 16,
+      fontSize: 15,
       fontWeight: "600",
       lineHeight: 22,
       paddingBottom: 4,
@@ -107,22 +142,13 @@ const useStyles = themedStyles((colors) =>
       flexDirection: "row",
       alignItems: "center",
       gap: 12,
-      minHeight: 56,
+      minHeight: 48,
       borderRadius: 10,
-      padding: 12,
+      padding: 10,
       backgroundColor: colors.input,
       borderWidth: 1,
       borderColor: colors.line,
     },
-    number: {
-      width: 26,
-      height: 26,
-      borderRadius: 7,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.panel,
-    },
-    numberText: { fontSize: 13, color: colors.accent, fontWeight: "600" },
     label: { flex: 1, gap: 4 },
     optionText: {
       color: colors.ink,

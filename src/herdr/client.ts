@@ -138,9 +138,9 @@ export class HerdrClient {
   agents(signal: AbortSignal) {
     return this.request("/api/herdr/agents", decodeSnapshot, signal);
   }
-  output(agent: HerdrAgent, signal: AbortSignal) {
+  output(agent: HerdrAgent, signal: AbortSignal, historyLines = 0) {
     return this.request(
-      `/api/herdr/output?pane_id=${encodeURIComponent(agent.pane_id)}&terminal_id=${encodeURIComponent(agent.terminal_id)}`,
+      `/api/herdr/output?pane_id=${encodeURIComponent(agent.pane_id)}&terminal_id=${encodeURIComponent(agent.terminal_id)}${historyLines ? `&history_lines=${historyLines}` : ""}`,
       decodeOutput,
       signal,
     );

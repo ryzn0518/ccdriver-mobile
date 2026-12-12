@@ -1,4 +1,4 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text } from "react-native";
 import type { HerdrKey } from "../herdr/contracts.ts";
 import { themedStyles } from "./AppTheme.tsx";
 
@@ -18,14 +18,12 @@ const extraKeys: { key: HerdrKey; label: string }[] = [
 
 export function TerminalControls({
   disabled,
-  compact = false,
   onKey,
 }: {
   disabled: boolean;
-  compact?: boolean;
   onKey(key: HerdrKey): void;
 }) {
-  const { colors, scheme, styles } = useStyles();
+  const { styles } = useStyles();
   const button = (
     key: HerdrKey,
     label: string,
@@ -50,34 +48,26 @@ export function TerminalControls({
     </Pressable>
   );
   return (
-    <View style={styles.container}>
-      <View style={styles.main}>
-        {button("up", "↑", "上移选项")}
-        {button("down", "↓", "下移选项")}
-        {button("enter", "回车确认 ↵", "对当前选项按回车", true)}
-        {button("esc", "Esc", "取消当前选择")}
-      </View>
-      {!compact ? (
-        <ScrollView
-          horizontal
-          keyboardShouldPersistTaps="handled"
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.extra}
-        >
-          {extraKeys.map(({ key, label }) =>
-            button(key, label, `发送 ${label} 按键`),
-          )}
-        </ScrollView>
-      ) : null}
-    </View>
+    <ScrollView
+      horizontal
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.row}
+    >
+      {button("esc", "Esc", "取消当前选择")}
+      {button("up", "↑", "上移选项")}
+      {button("down", "↓", "下移选项")}
+      {button("enter", "回车 ↵", "对当前选项按回车", true)}
+      {extraKeys.map(({ key, label }) =>
+        button(key, label, `发送 ${label} 按键`),
+      )}
+    </ScrollView>
   );
 }
 
 const useStyles = themedStyles((colors) =>
   StyleSheet.create({
-    container: { gap: 8 },
-    main: { flexDirection: "row", gap: 8 },
-    extra: { gap: 8 },
+    row: { gap: 6 },
     key: {
       minWidth: 48,
       minHeight: 44,
@@ -87,7 +77,7 @@ const useStyles = themedStyles((colors) =>
       alignItems: "center",
       justifyContent: "center",
     },
-    confirm: { flex: 1, backgroundColor: colors.accent },
+    confirm: { backgroundColor: colors.accent },
     text: { color: colors.ink, fontSize: 14, fontWeight: "500" },
     confirmText: { color: colors.screen, fontWeight: "600" },
     disabled: { opacity: 0.4 },
